@@ -1,0 +1,58 @@
+# Phase 1 Status
+
+## Working now
+- **Desktop shell.** Electron window with context isolation, sandboxed preload and no Node in the renderer. Navigation and new windows are blocked. File writes are limited to paths the user picked in a native dialog.
+- **Menu bar.** File, Edit, Image, Layer, Type, Select, Filter, View, Window and Help, with submenus, check marks and shortcut hints. Items that haven't landed yet are disabled and show a "Phase N" badge.
+- **Options bar.** Changes with the active tool: Hand, Zoom, Rotate View, Eyedropper, Marquee/Lasso, painting tools, Type, Shape/Pen, Gradient, Bucket/Wand.
+- **Toolbar.** All 57 tools across 21 slots. Flyouts open on right-click or long-press. Shift+key cycles through tools that share a key. Foreground/background swatches support swap (X) and default (D).
+- **Multi-document tabs.** New Document dialog with presets (A4/A3/A5/Letter at 300 ppi, screen sizes), mm/in/cm/pt/px units, 72/150/300/600 ppi and background choices. Open images as documents, Place Embedded as a layer, Quick Export as PNG, Close and Close All.
+- **Canvas.** Zoom (tool, scrubby, Ctrl/⌘ ±/0/1, Ctrl+wheel, pinch), pan (Hand, Space, wheel, middle mouse), view rotation (R, Shift snaps 15°, Esc resets), checkerboard and pixel grid at ≥ 800%.
+- **Rulers, guides and grid.** Rulers in px/in/cm/mm/pt. Drag guides out of the rulers, move them with Ctrl/⌘-drag, and drag them off the canvas to delete. New Guide dialog and Clear Guides. Grid with subdivisions. Snapping to guides, grid and document bounds. All guide edits can be undone.
+- **Layers panel.** Select, show/hide, rename (double-click), drag to reorder, opacity (one undo step per drag), lock, blend-mode setting, filter by name, new, duplicate and delete, with thumbnails.
+- **History panel.** Click any state to jump to it. Shows future states. State limit and memory budget are enforced.
+- **Colour panels.** Color (SV square, hue, RGB, hex), Swatches (built-in plus custom, saved between sessions) and Gradients (presets).
+- **Brush panels.** Brushes (presets with live stroke previews) and Brush Settings (tip shape, shape dynamics, scattering, texture, transfer, smoothing, with a live preview).
+- **Type panels.** Character and Paragraph, with live type preview. Settings are stored for the Phase 5 type engine.
+- **Other panels.** Navigator (thumbnail, view rectangle, drag to pan, zoom slider), Info (RGB/HSB, position in the current units), Channels (RGB and per-channel thumbnails), Properties (document and layer), Libraries (saved colours).
+- **Docking.** Drag panel tabs between groups or into a new group in either dock. Collapse groups, collapse docks to icons, resize docks, close/show panels from the Window menu.
+- **Workspaces.** Essentials, Photography, Painting, Typography, and Graphic and Print. You can save, switch, delete and reset custom workspaces. Layout is saved between sessions.
+- **Themes.** Darkest, Dark, Medium and Light, plus UI scale.
+- **Keyboard shortcuts.** Editor with search, key capture, conflict highlighting, per-command reset and reset all. Saved between sessions.
+- **Preferences.** Theme, UI scale, units, grid size/subdivisions/colour, guide colour, history states.
+
+## A4 Print Layout (Phase 1, mandatory)
+Open it from the Home screen, **File › New A4 Print Layout** (Ctrl/⌘+Alt+P) or **Window › Workspace › Print Layout (A4)**.
+- **Page.** A4 portrait (210 × 297 mm) or landscape (297 × 210 mm). A3, A5 and Letter are also available.
+- **Split.** Two halves, top/bottom or left/right. The default is an exact 50/50 split. You can drag the divider or type a percentage, and **Exact 50/50** puts it back.
+- **Spacing.** Zero gap and no margins by default. Margins can be set to a preset (None or 8.55 mm) or entered per side, linked or independent. An optional gap can also be set.
+- **Images.** One image per half. Drag files onto a half, or click a half to choose a file. You can swap and replace them.
+- **Placement, per image.** Fit shows the whole image. Fill covers the frame and crops the excess. Crop gives free size and position: drag to pan, Alt+wheel to scale. Aspect ratio is always preserved.
+- **Exact size.** Set the image's printed width or height in mm, and offset X/Y in mm. Align left, centre, right, top, middle or bottom, or centre in frame. **Fill & center both** sets both images at once.
+- **On-screen guides.** Millimetre rulers marking frame and margin edges, margin guides, frame outlines with live dimension labels, and the effective ppi of each placed image with a warning below 300.
+- **Dimension readout.** Exact print dimensions of the page and each frame in mm and in device pixels, plus an edge-to-edge check.
+- **Export PDF.** One A4 page. Each frame is a lossless raster at the chosen DPI (default 300), placed at exact point coordinates. MediaBox, TrimBox and BleedBox are set to the page size.
+- **Export PNG.** 150, 300 or 600 DPI (2480 × 3508 px at 300 DPI), with the DPI written into the file so it prints at A4 size.
+- **Print Preview.** Shows the same raster as the export. Options: frame outlines, actual size on screen, and **Print…**, which prints at physical size on a zero-margin page.
+
+Precision: frame edges are computed once in mm and shared. Pixel boundaries are rounded per edge from those shared values, so neighbouring frames always meet on the same pixel row or column. At 300 DPI, A4 portrait halves are rows 0–1753 and 1754–3507.
+
+## Auto-update
+This uses electron-updater with GitHub Releases. It checks at start-up and every 4 hours, downloads in the background with progress, offers Restart & Update or installs on quit, and verifies each download by checksum. **Help › Check for Updates…** runs a check by hand. A self-hosted feed can be set with `PHOTOSTUDIO_UPDATE_URL`. The whole flow was tested end to end (0.1.0 → 0.2.0). See `docs/RELEASING.md`.
+
+## Known limitations (deliberate, tracked for later phases)
+- Layers are full-document 8-bit RGBA buffers. Tiling and copy-on-write come in Phase 2.
+- Only Normal blending renders. Other blend modes are saved on the layer and render from Phase 6.
+- Thumbnails use nearest-neighbour sampling. The Navigator recomputes only when layer content changes.
+- Saving (Save/Save As), PSD and the native project format: Phase 9. Export is PNG only.
+- Grayscale/CMYK and 16/32-bit options are visible in New Document but disabled until Phase 10.
+- Pen pressure and tilt are configurable in Brush Settings but have no effect until Phase 4.
+- Panels dock in the left and right columns. Floating panel windows are not implemented yet (planned for Phase 14).
+
+## Verification (Phase 1 acceptance)
+- `npm test`: 80 unit tests. 56 of them cover the print engine: A4 sizes, exact 210 × 148.5 mm halves, 8.55 mm margins, no gap/overlap at 72–600 DPI for every orientation and split, fit/fill/crop aspect, mm sizing, align/centre, effective ppi, PDF structure and placement, PNG DPI.
+- `tests/e2e/print-layout.spec.ts`: 6 Playwright acceptance tests that check the downloaded files themselves. The PDF is parsed and its image streams inflated. The PNG is decoded and checked to be exactly 1754 rows of image 1 then 1754 rows of image 2, with no paper rows.
+- The exported PDF was checked independently with poppler (`pdfinfo`: 595.276 × 841.89 pt, A4) and `qpdf --check` (no errors). Rasterising it with `pdftoppm` at 300 DPI shows a single seam and no white rows.
+- `npm run typecheck`: strict TypeScript, no errors.
+- `npm run build`: renderer and Electron bundles.
+- `npm run test:e2e`: Playwright workflows (see `tests/e2e/workspace.spec.ts`).
+- The Electron app was launched headless under Xvfb. The preload API is present, `require` is undefined in the renderer, and documents create and render.

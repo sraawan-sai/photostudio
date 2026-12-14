@@ -1,0 +1,245 @@
+/**
+ * Command registry: the single source for menus, keyboard shortcuts and (Phase 13)
+ * action recording. Commands whose engine has not landed yet stay visible but
+ * disabled, labelled with the phase that delivers them.
+ */
+import { docCommands, getViewport, TOOLS, PSDocument, type ToolId } from '@engine/index';
+import { useDocuments, activeDocument } from '../store/documentStore';
+import { useView } from '../store/viewStore';
+import { useTools } from '../store/toolStore';
+import { useDialogs } from '../store/dialogStore';
+import { useWorkspace } from '../store/workspaceStore';
+import { useShortcuts } from '../store/shortcutStore';
+import { useInfo } from '../store/infoStore';
+import { decodeImage, pickImageFiles, saveBytes } from './platform';
+import { usePrint } from '../store/printStore';
+import { checkForUpdates } from './updates';
+import { createA4Layout } from '@engine/index';
+
+export type MenuName = 'File' | 'Edit' | 'Image' | 'Layer' | 'Type' | 'Select' | 'Filter' | 'View' | 'Window' | 'Help' | 'Tools';
+
+export interface Command {
+  id: string;
+  label: string;
+  menu: MenuName;
+  /** submenu path inside the menu, e.g. ['Arrange'] */
+  submenu?: string;
+  /** insert a separator before this item */
+  sep?: boolean;
+  key?: string;
+  /** phase that delivers it; omitted = available now */
+  phase?: number;
+  needsDoc?: boolean;
+  checked?: () => boolean;
+  enabled?: () => boolean;
+  run?: () => void | Promise<void>;
+}
+
+const redraw = () => useView.getState().redraw();
+const withVp = (fn: (vp: NonNullable<ReturnType<typeof getViewport>>) => void) => () => {
+  const vp = getViewport(useDocuments.getState().activeId);
+  if (vp) { fn(vp); redraw(); }
+};
+const withDoc = (fn: (d: PSDocument) => void) => () => { const d = activeDocument(); if (d) fn(d); };
+const status = (m: string) => useInfo.getState().set({ message: m });
+
+export async function openImages(asLayers = false): Promise<void> {
+  const files = await pickImageFiles();
+  for (const f of files) {
+    try {
+      const img = await decodeImage(f.blob);
+      if (asLayers && activeDocument()) {
+        docCommands.placeImagePixels(activeDocument()!, f.name.replace(/\.[^.]+$/, ''), img.data, img.width, img.height);
+      } else {
+        const doc = useDocuments.getState().createDocument({
+          name: f.name, width: img.width, height: img.height, resolution: 72, colorMode: 'RGB', bitDepth: 8, background: 'transparent',
+        });
+        const layer = doc.layers[0]!;
+        layer.name = 'Background';
+        layer.pixels.set(img.data);
+        doc.invalidate(layer.id);
+        doc.dirty = false;
+        doc.history.clear();
+        requestAnimationFrame(withVp((vp) => vp.fitOnScreen()));
+      }
+      status(`Opened ${f.name} (${img.width}×${img.height})`);
+    } catch (e) {
+      useDialogs.getState().showAlert('Could not open file', `${f.name}: ${(e as Error).message || 'unsupported or corrupt image'}`);
+    }
+  }
+}
+
+export async function exportPNG(): Promise<void> {
+  const d = activeDocument();
+  if (!d) return;
+  const c = document.createElement('canvas');
+  c.width = d.width; c.height = d.height;
+  c.getContext('2d')!.putImageData(new ImageData(d.composite().slice() as Uint8ClampedArray<ArrayBuffer>, d.width, d.height), 0, 0);
+  const blob = await new Promise<Blob | null>((r) => c.toBlob(r, 'image/png'));
+  if (!blob) return;
+  const name = d.name.replace(/\.[^.]+$/, '') + '.png';
+  const saved = await saveBytes(name, new Uint8Array(await blob.arrayBuffer()), 'image/png');
+  if (saved) status(`Exported ${saved}`);
+}
+
+function toolCommands(): Command[] {
+  const keys = [...new Set(TOOLS.filter((t) => t.key).map((t) => t.key!))];
+  return keys.map((k) => {
+    const names = TOOLS.filter((t) => t.key === k).map((t) => t.name.replace(/ Tool$/, ''));
+    return { id: `tool.${k}`, label: names.join(' / '), menu: 'Tools' as MenuName, key: k, run: () => useTools.getState().cycleByKey(k, false) };
+  });
+}
+
+const W = () => useWorkspace.getState();
+
+export const COMMANDS: Command[] = [
+  // File
+  { id: 'file.new', label: 'New…', menu: 'File', key: 'Mod+N', run: () => useDialogs.getState().show('new') },
+  { id: 'file.open', label: 'Open…', menu: 'File', key: 'Mod+O', run: () => openImages(false) },
+  { id: 'file.newPrintLayout', label: 'New A4 Print Layout…', menu: 'File', key: 'Mod+Alt+P', run: () => { usePrint.getState().patchLayout({ ...createA4Layout(), frames: usePrint.getState().layout.frames }); usePrint.getState().setMode('print'); } },
+  { id: 'file.place', label: 'Place Embedded…', menu: 'File', sep: true, needsDoc: true, run: () => openImages(true) },
+  { id: 'file.close', label: 'Close', menu: 'File', key: 'Mod+W', sep: true, needsDoc: true, run: () => { const id = useDocuments.getState().activeId; if (id) useDocuments.getState().closeDocument(id); } },
+  { id: 'file.closeAll', label: 'Close All', menu: 'File', key: 'Mod+Alt+W', run: () => useDocuments.getState().docs.forEach((d) => useDocuments.getState().closeDocument(d.id)) },
+  { id: 'file.save', label: 'Save', menu: 'File', key: 'Mod+S', sep: true, phase: 9 },
+  { id: 'file.saveAs', label: 'Save As…', menu: 'File', key: 'Mod+Shift+S', phase: 9 },
+  { id: 'file.exportPng', label: 'Quick Export as PNG', menu: 'File', submenu: 'Export', needsDoc: true, run: exportPNG },
+  { id: 'file.exportAs', label: 'Export As…', menu: 'File', submenu: 'Export', key: 'Mod+Alt+Shift+W', phase: 9 },
+  { id: 'file.automateBatch', label: 'Batch…', menu: 'File', submenu: 'Automate', phase: 13 },
+  { id: 'file.printLayout', label: 'Print Layout Workspace', menu: 'File', sep: true, checked: () => usePrint.getState().mode === 'print', run: () => usePrint.getState().setMode(usePrint.getState().mode === 'print' ? 'edit' : 'print') },
+  { id: 'file.print', label: 'Print Preview…', menu: 'File', key: 'Mod+P', run: () => { usePrint.getState().setMode('print'); usePrint.getState().setPreview(true); } },
+
+  // Edit
+  { id: 'edit.undo', label: 'Undo', menu: 'Edit', key: 'Mod+Z', needsDoc: true, enabled: () => !!activeDocument()?.history.canUndo, run: withDoc((d) => d.history.undo()) },
+  { id: 'edit.redo', label: 'Redo', menu: 'Edit', key: 'Mod+Shift+Z', needsDoc: true, enabled: () => !!activeDocument()?.history.canRedo, run: withDoc((d) => d.history.redo()) },
+  { id: 'edit.stepBack', label: 'Step Backward', menu: 'Edit', key: 'Mod+Alt+Z', needsDoc: true, run: withDoc((d) => d.history.undo()) },
+  { id: 'edit.cut', label: 'Cut', menu: 'Edit', key: 'Mod+X', sep: true, phase: 3 },
+  { id: 'edit.copy', label: 'Copy', menu: 'Edit', key: 'Mod+C', phase: 3 },
+  { id: 'edit.paste', label: 'Paste', menu: 'Edit', key: 'Mod+V', phase: 3 },
+  { id: 'edit.fill', label: 'Fill…', menu: 'Edit', key: 'Shift+F5', sep: true, phase: 4 },
+  { id: 'edit.stroke', label: 'Stroke…', menu: 'Edit', phase: 4 },
+  { id: 'edit.freeTransform', label: 'Free Transform', menu: 'Edit', key: 'Mod+T', sep: true, phase: 3 },
+  { id: 'edit.contentAwareScale', label: 'Content-Aware Scale', menu: 'Edit', key: 'Mod+Alt+Shift+C', phase: 9 },
+  { id: 'edit.shortcuts', label: 'Keyboard Shortcuts…', menu: 'Edit', key: 'Mod+Alt+Shift+K', sep: true, run: () => useDialogs.getState().show('shortcuts') },
+  { id: 'edit.preferences', label: 'Preferences…', menu: 'Edit', key: 'Mod+K', run: () => useDialogs.getState().show('preferences') },
+
+  // Image
+  { id: 'image.mode', label: 'Mode', menu: 'Image', phase: 10 },
+  { id: 'image.adjustments', label: 'Adjustments', menu: 'Image', phase: 7 },
+  { id: 'image.autoTone', label: 'Auto Tone', menu: 'Image', key: 'Mod+Shift+L', sep: true, phase: 7 },
+  { id: 'image.imageSize', label: 'Image Size…', menu: 'Image', key: 'Mod+Alt+I', sep: true, phase: 2 },
+  { id: 'image.canvasSize', label: 'Canvas Size…', menu: 'Image', key: 'Mod+Alt+C', phase: 2 },
+  { id: 'image.rotation', label: 'Image Rotation', menu: 'Image', phase: 3 },
+  { id: 'image.crop', label: 'Crop', menu: 'Image', phase: 3 },
+  { id: 'image.trim', label: 'Trim…', menu: 'Image', phase: 3 },
+
+  // Layer
+  { id: 'layer.new', label: 'New Layer', menu: 'Layer', key: 'Mod+Shift+N', needsDoc: true, run: withDoc((d) => docCommands.addLayer(d)) },
+  { id: 'layer.duplicate', label: 'Duplicate Layer', menu: 'Layer', key: 'Mod+J', needsDoc: true, run: withDoc((d) => d.activeLayerId && docCommands.duplicateLayer(d, d.activeLayerId)) },
+  { id: 'layer.delete', label: 'Delete Layer', menu: 'Layer', needsDoc: true, enabled: () => (activeDocument()?.layers.length ?? 0) > 1, run: withDoc((d) => d.activeLayerId && docCommands.deleteLayer(d, d.activeLayerId)) },
+  { id: 'layer.style', label: 'Layer Style', menu: 'Layer', sep: true, phase: 6 },
+  { id: 'layer.newAdjustment', label: 'New Adjustment Layer', menu: 'Layer', phase: 7 },
+  { id: 'layer.mask', label: 'Layer Mask', menu: 'Layer', phase: 6 },
+  { id: 'layer.clipping', label: 'Create Clipping Mask', menu: 'Layer', key: 'Mod+Alt+G', phase: 6 },
+  { id: 'layer.smartObject', label: 'Convert to Smart Object', menu: 'Layer', sep: true, phase: 8 },
+  { id: 'layer.group', label: 'Group Layers', menu: 'Layer', key: 'Mod+G', sep: true, phase: 2 },
+  { id: 'layer.forward', label: 'Bring Forward', menu: 'Layer', submenu: 'Arrange', key: 'Mod+]', needsDoc: true, run: withDoc((d) => { const i = d.layers.findIndex((l) => l.id === d.activeLayerId); if (i >= 0) docCommands.moveLayer(d, d.activeLayerId!, i + 1); }) },
+  { id: 'layer.backward', label: 'Send Backward', menu: 'Layer', submenu: 'Arrange', key: 'Mod+[', needsDoc: true, run: withDoc((d) => { const i = d.layers.findIndex((l) => l.id === d.activeLayerId); if (i > 0) docCommands.moveLayer(d, d.activeLayerId!, i - 1); }) },
+  { id: 'layer.front', label: 'Bring to Front', menu: 'Layer', submenu: 'Arrange', key: 'Mod+Shift+]', needsDoc: true, run: withDoc((d) => d.activeLayerId && docCommands.moveLayer(d, d.activeLayerId, d.layers.length - 1)) },
+  { id: 'layer.back', label: 'Send to Back', menu: 'Layer', submenu: 'Arrange', key: 'Mod+Shift+[', needsDoc: true, run: withDoc((d) => d.activeLayerId && docCommands.moveLayer(d, d.activeLayerId, 0)) },
+  { id: 'layer.mergeDown', label: 'Merge Down', menu: 'Layer', key: 'Mod+E', sep: true, phase: 2 },
+  { id: 'layer.flatten', label: 'Flatten Image', menu: 'Layer', phase: 2 },
+
+  // Type
+  { id: 'type.panels', label: 'Panels', menu: 'Type', submenu: 'Panels', run: () => W().showPanel('character') },
+  { id: 'type.warp', label: 'Warp Text…', menu: 'Type', phase: 5 },
+  { id: 'type.convertToShape', label: 'Convert to Shape', menu: 'Type', phase: 5 },
+  { id: 'type.rasterize', label: 'Rasterize Type Layer', menu: 'Type', phase: 5 },
+
+  // Select
+  { id: 'select.all', label: 'All', menu: 'Select', key: 'Mod+A', phase: 3 },
+  { id: 'select.deselect', label: 'Deselect', menu: 'Select', key: 'Mod+D', phase: 3 },
+  { id: 'select.inverse', label: 'Inverse', menu: 'Select', key: 'Mod+Shift+I', phase: 3 },
+  { id: 'select.colorRange', label: 'Color Range…', menu: 'Select', sep: true, phase: 8 },
+  { id: 'select.subject', label: 'Subject', menu: 'Select', phase: 12 },
+  { id: 'select.mask', label: 'Select and Mask…', menu: 'Select', key: 'Mod+Alt+R', phase: 8 },
+  { id: 'select.modify', label: 'Modify', menu: 'Select', phase: 3 },
+  { id: 'select.save', label: 'Save Selection…', menu: 'Select', sep: true, phase: 8 },
+
+  // Filter
+  { id: 'filter.gallery', label: 'Filter Gallery…', menu: 'Filter', phase: 7 },
+  { id: 'filter.cameraRaw', label: 'Camera Raw Filter…', menu: 'Filter', key: 'Mod+Shift+A', phase: 10 },
+  { id: 'filter.lensCorrection', label: 'Lens Correction…', menu: 'Filter', key: 'Mod+Shift+R', phase: 7 },
+  { id: 'filter.liquify', label: 'Liquify…', menu: 'Filter', key: 'Mod+Shift+X', phase: 7 },
+  { id: 'filter.blur', label: 'Blur', menu: 'Filter', sep: true, phase: 7 },
+  { id: 'filter.distort', label: 'Distort', menu: 'Filter', phase: 7 },
+  { id: 'filter.noise', label: 'Noise', menu: 'Filter', phase: 7 },
+  { id: 'filter.pixelate', label: 'Pixelate', menu: 'Filter', phase: 7 },
+  { id: 'filter.sharpen', label: 'Sharpen', menu: 'Filter', phase: 7 },
+  { id: 'filter.stylize', label: 'Stylize', menu: 'Filter', phase: 7 },
+  { id: 'filter.neural', label: 'Neural Filters…', menu: 'Filter', sep: true, phase: 12 },
+
+  // View
+  { id: 'view.zoomIn', label: 'Zoom In', menu: 'View', key: 'Mod+=', needsDoc: true, run: withVp((vp) => vp.zoomIn()) },
+  { id: 'view.zoomOut', label: 'Zoom Out', menu: 'View', key: 'Mod+-', needsDoc: true, run: withVp((vp) => vp.zoomOut()) },
+  { id: 'view.fit', label: 'Fit on Screen', menu: 'View', key: 'Mod+0', needsDoc: true, run: withVp((vp) => vp.fitOnScreen()) },
+  { id: 'view.actual', label: '100%', menu: 'View', key: 'Mod+1', needsDoc: true, run: withVp((vp) => vp.actualPixels()) },
+  { id: 'view.resetRotation', label: 'Reset View Rotation', menu: 'View', needsDoc: true, run: withVp((vp) => { vp.rotation = 0; }) },
+  { id: 'view.pixelGrid', label: 'Pixel Grid', menu: 'View', submenu: 'Show', checked: () => useView.getState().showPixelGrid, run: () => useView.getState().toggle('showPixelGrid') },
+  { id: 'view.grid', label: 'Grid', menu: 'View', submenu: 'Show', key: "Mod+'", checked: () => useView.getState().showGrid, run: () => useView.getState().toggle('showGrid') },
+  { id: 'view.guides', label: 'Guides', menu: 'View', submenu: 'Show', key: 'Mod+;', checked: () => useView.getState().showGuides, run: () => useView.getState().toggle('showGuides') },
+  { id: 'view.rulers', label: 'Rulers', menu: 'View', key: 'Mod+R', sep: true, checked: () => useView.getState().showRulers, run: () => useView.getState().toggle('showRulers') },
+  { id: 'view.snap', label: 'Snap', menu: 'View', key: 'Mod+Shift+;', sep: true, checked: () => useView.getState().snap, run: () => useView.getState().toggle('snap') },
+  { id: 'view.snapGuides', label: 'Guides', menu: 'View', submenu: 'Snap To', checked: () => useView.getState().snapToGuides, run: () => useView.getState().setPref('snapToGuides', !useView.getState().snapToGuides) },
+  { id: 'view.snapGrid', label: 'Grid', menu: 'View', submenu: 'Snap To', checked: () => useView.getState().snapToGrid, run: () => useView.getState().setPref('snapToGrid', !useView.getState().snapToGrid) },
+  { id: 'view.snapBounds', label: 'Document Bounds', menu: 'View', submenu: 'Snap To', checked: () => useView.getState().snapToBounds, run: () => useView.getState().setPref('snapToBounds', !useView.getState().snapToBounds) },
+  { id: 'view.newGuide', label: 'New Guide…', menu: 'View', sep: true, needsDoc: true, run: () => useDialogs.getState().show('new-guide') },
+  { id: 'view.clearGuides', label: 'Clear Guides', menu: 'View', needsDoc: true, run: withDoc((d) => docCommands.clearGuides(d)) },
+  ...(['px', 'in', 'cm', 'mm', 'pt'] as const).map((u, i): Command => ({
+    id: `view.units.${u}`, label: { px: 'Pixels', in: 'Inches', cm: 'Centimeters', mm: 'Millimeters', pt: 'Points' }[u], menu: 'View', submenu: 'Ruler Units', sep: i === 0,
+    checked: () => useView.getState().units === u, run: () => useView.getState().setPref('units', u),
+  })),
+
+  // Window — panel toggles are generated in the menu bar; theme + workspace here
+  { id: 'window.printWorkspace', label: 'Print Layout (A4)', menu: 'Window', submenu: 'Workspace', checked: () => usePrint.getState().mode === 'print', run: () => usePrint.getState().setMode(usePrint.getState().mode === 'print' ? 'edit' : 'print') },
+  { id: 'window.resetWorkspace', label: 'Reset Workspace', menu: 'Window', submenu: 'Workspace', run: () => W().resetWorkspace() },
+  { id: 'window.saveWorkspace', label: 'New Workspace…', menu: 'Window', submenu: 'Workspace', run: () => useDialogs.getState().show('save-workspace') },
+  ...(['darkest', 'dark', 'medium', 'light'] as const).map((t): Command => ({
+    id: `window.theme.${t}`, label: t[0]!.toUpperCase() + t.slice(1), menu: 'Window', submenu: 'Theme', checked: () => W().theme === t, run: () => W().setTheme(t),
+  })),
+
+  // Help
+  { id: 'help.status', label: 'Feature Status & Roadmap…', menu: 'Help', run: () => useDialogs.getState().show('status') },
+  { id: 'help.updates', label: 'Check for Updates…', menu: 'Help', sep: true, run: () => checkForUpdates() },
+  { id: 'help.about', label: 'About PhotoStudio', menu: 'Help', run: () => useDialogs.getState().show('about') },
+
+  ...toolCommands(),
+  { id: 'colors.swap', label: 'Swap Foreground/Background', menu: 'Tools', key: 'X', run: () => useTools.getState().swapColors() },
+  { id: 'colors.reset', label: 'Default Foreground/Background', menu: 'Tools', key: 'D', run: () => useTools.getState().resetColors() },
+];
+
+export function getCommand(id: string): Command | undefined {
+  return COMMANDS.find((c) => c.id === id);
+}
+
+export function effectiveKey(c: Command): string {
+  const o = useShortcuts.getState().overrides;
+  return c.id in o ? o[c.id]! : (c.key ?? '');
+}
+
+export function isEnabled(c: Command): boolean {
+  if (c.phase) return false;
+  if (c.needsDoc && !activeDocument()) return false;
+  return c.enabled ? c.enabled() : true;
+}
+
+export function runCommand(id: string): boolean {
+  const c = getCommand(id);
+  if (!c || !c.run || !isEnabled(c)) return false;
+  void c.run();
+  return true;
+}
+
+/** Switch tool by id (used by toolbar clicks). */
+export function selectTool(id: ToolId): void {
+  useTools.getState().setTool(id);
+}
