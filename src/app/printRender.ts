@@ -2,8 +2,8 @@
  * Rasteriser shared by the page view, print preview and exports, so what you see is what prints.
  */
 import {
-  frameRects, framePxBoxes, imageRectInFrame, pageSizeMm, pageSizePx, buildPdf, streamDeflate, setPngDpi,
-  type PrintLayout, type RectMm,
+  frameRects, framePxBoxes, imageRectInFrame, pageSizeMm, pageSizePx, buildPdf, streamDeflate, setPngDpi, layoutGuidesPx,
+  PSDocument, type PrintLayout, type RectMm,
 } from '@engine/index';
 import { getPrintBitmap } from './printImages';
 
@@ -72,6 +72,45 @@ export async function exportPdfBytes(l: PrintLayout, title: string): Promise<Uin
     images.push({ rectMm: rects[i], width: r.width, height: r.height, pixels: r.data, channels: 4 });
   });
   return buildPdf([{ widthMm: pg.w, heightMm: pg.h, images }], streamDeflate, { title });
+}
+
+/** Layer names for the two frames, in the layout's own terms. */
+function frameLabel(l: PrintLayout, i: 0 | 1): string {
+  const pos = l.split === 'horizontal' ? (i === 0 ? 'Top' : 'Bottom') : (i === 0 ? 'Left' : 'Right');
+  return `Image ${i + 1} · ${pos}`;
+}
+
+/**
+ * The page as a layered document: a white "Paper" layer and one page-sized layer
+ * per placed image (cropped to its frame, transparent elsewhere), plus guides at
+ * the margins and the split. Uses the same rasteriser as PDF/PNG export.
+ */
+export function buildPrintDocument(l: PrintLayout, dpi = l.dpi): PSDocument {
+  const { w, h } = pageSizePx(l, dpi);
+  const doc = new PSDocument({
+    name: `PhotoStudio-${l.paper}-${l.orientation}`, width: w, height: h, resolution: dpi,
+    colorMode: 'RGB', bitDepth: 8, background: 'white',
+  });
+  doc.layers[0]!.name = 'Paper';
+  ([0, 1] as const).forEach((i) => {
+    const frame = l.frames[i];
+    if (!frame.image) return;
+    const c = makeCanvas(w, h);
+    const ctx = c.getContext('2d', { willReadFrequently: true })!;
+    const only = { ...l, frames: l.frames.map((f, j) => (j === i ? f : { ...f, image: null })) as PrintLayout['frames'] };
+    drawFrames(ctx, only, dpi / 25.4, 0, 0, true);
+    const layer = doc.createRasterLayer(`${frameLabel(l, i)} – ${frame.image.name}`);
+    layer.pixels.set(ctx.getImageData(0, 0, w, h).data);
+    doc.layers.push(layer);
+  });
+  doc.guides = layoutGuidesPx(l, dpi).map((g, k) => ({ id: `print-guide-${k + 1}`, ...g }));
+  doc.activeLayerId = doc.layers[doc.layers.length - 1]!.id;
+  return doc;
+}
+
+export async function exportPrintPsdBytes(l: PrintLayout, dpi = l.dpi): Promise<Uint8Array> {
+  const psd = await import('@engine/psd/psd');
+  return psd.exportPsdBytes(buildPrintDocument(l, dpi));
 }
 
 export async function exportPngBytes(l: PrintLayout, dpi: number): Promise<Uint8Array> {

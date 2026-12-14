@@ -32,6 +32,7 @@ Open it from the Home screen, **File › New A4 Print Layout** (Ctrl/⌘+Alt+P) 
 - **Dimension readout.** Exact print dimensions of the page and each frame in mm and in device pixels, plus an edge-to-edge check.
 - **Export PDF.** One A4 page. Each frame is a lossless raster at the chosen DPI (default 300), placed at exact point coordinates. MediaBox, TrimBox and BleedBox are set to the page size.
 - **Export PNG.** 150, 300 or 600 DPI (2480 × 3508 px at 300 DPI), with the DPI written into the file so it prints at A4 size.
+- **Export PSD.** Layered PSD at the layout DPI: a locked white "Paper" layer plus one page-sized layer per placed image ("Image 1 · Top – file.png"), each cropped to its frame by the same rasteriser as PDF/PNG, so the halves meet edge-to-edge. Guides at the split and at margin edges; resolution stored so it opens at A4 size.
 - **Print Preview.** Shows the same raster as the export. Options: frame outlines, actual size on screen, and **Print…**, which prints at physical size on a zero-margin page.
 
 Precision: frame edges are computed once in mm and shared. Pixel boundaries are rounded per edge from those shared values, so neighbouring frames always meet on the same pixel row or column. At 300 DPI, A4 portrait halves are rows 0–1753 and 1754–3507.

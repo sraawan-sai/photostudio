@@ -151,6 +151,10 @@ ipcMain.on('win:setTitle', (e, title: unknown) => {
   if (typeof title === 'string') BrowserWindow.fromWebContents(e.sender)?.setTitle(title.slice(0, 200));
 });
 
+// Development runs (`electron .`) get their own settings folder, and with it their
+// own single-instance lock, so they can run next to an installed PhotoStudio.
+if (!app.isPackaged) app.setPath('userData', `${app.getPath('userData')}-dev`);
+
 // One app instance: opening a file while PhotoStudio runs sends it to the open window.
 const gotInstanceLock = app.requestSingleInstanceLock();
 if (!gotInstanceLock) {

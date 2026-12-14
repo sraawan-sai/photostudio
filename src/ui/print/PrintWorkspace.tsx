@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   AlignStartVertical, AlignCenterVertical, AlignEndVertical, AlignStartHorizontal, AlignCenterHorizontal, AlignEndHorizontal,
-  Crosshair, ArrowLeftRight, FileDown, ImageDown, Printer, Maximize, ZoomIn, ZoomOut, ArrowLeft, Ruler as RulerIcon, Link2, Unlink2,
+  Crosshair, ArrowLeftRight, FileDown, ImageDown, Layers, Printer, Maximize, ZoomIn, ZoomOut, ArrowLeft, Ruler as RulerIcon, Link2, Unlink2,
 } from 'lucide-react';
 import {
   frameRects, framePxBoxes, imageRectInFrame, visibleRect, effectivePpi, pageSizeMm, pageSizePx, validateLayout, fmtMm, PAPER_SIZES,
@@ -12,7 +12,7 @@ import { useInfo } from '../../store/infoStore';
 import { useDialogs } from '../../store/dialogStore';
 import { PageView, loadFilesIntoFrames, type PageViewHandle } from './PageView';
 import { PrintPreview } from './PrintPreview';
-import { exportPdfBytes, exportPngBytes } from '../../app/printRender';
+import { exportPdfBytes, exportPngBytes, exportPrintPsdBytes } from '../../app/printRender';
 import { saveBytes } from '../../app/platform';
 
 const MM = ({ value, onCommit, testId, min = 0, max = 2000, disabled, title }: { value: number; onCommit(v: number): void; testId?: string; min?: number; max?: number; disabled?: boolean; title?: string }) => {
@@ -35,7 +35,7 @@ const MM = ({ value, onCommit, testId, min = 0, max = 2000, disabled, title }: {
 
 let exportDpi = 300;
 
-async function doExport(kind: 'pdf' | 'png', dpi: number) {
+async function doExport(kind: 'pdf' | 'png' | 'psd', dpi: number) {
   const l = usePrint.getState().layout;
   const errs = validateLayout(l);
   if (errs.length) { useDialogs.getState().showAlert('Layout problem', errs.join(' ')); return; }
@@ -48,6 +48,12 @@ async function doExport(kind: 'pdf' | 'png', dpi: number) {
       const bytes = await exportPdfBytes(l, `PhotoStudio ${tag}`);
       const saved = await saveBytes(`PhotoStudio-${tag}.pdf`, bytes, 'application/pdf');
       if (saved) status(`Exported ${saved} (${(bytes.length / 1048576).toFixed(1)} MB, ${l.dpi} DPI)`);
+    } else if (kind === 'psd') {
+      const bytes = await exportPrintPsdBytes(l, l.dpi);
+      const px = pageSizePx(l, l.dpi);
+      const n = l.frames.filter((f) => f.image).length;
+      const saved = await saveBytes(`PhotoStudio-${tag}.psd`, bytes, 'image/vnd.adobe.photoshop');
+      if (saved) status(`Exported ${saved} (${px.w} × ${px.h} px, ${l.dpi} DPI, ${n + 1} layers)`);
     } else {
       const bytes = await exportPngBytes(l, dpi);
       const px = pageSizePx(l, dpi);
@@ -78,6 +84,7 @@ export function PrintBar({ view }: { view: React.RefObject<PageViewHandle> }) {
       <div className="vsep" />
       <button className="btn" onClick={() => usePrint.getState().setPreview(true)} data-testid="print-preview-btn"><Printer size={12} style={{ verticalAlign: -2 }} /> Print Preview</button>
       <button className="btn primary" onClick={() => doExport('pdf', l.dpi)} data-testid="export-pdf"><FileDown size={12} style={{ verticalAlign: -2 }} /> Export PDF ({l.dpi} DPI)</button>
+      <button className="btn" onClick={() => doExport('psd', l.dpi)} data-testid="export-psd" title="Layered PSD: Paper + one layer per image, with guides"><Layers size={12} style={{ verticalAlign: -2 }} /> Export PSD</button>
       <button className="btn" onClick={() => doExport('png', dpi)} data-testid="export-png"><ImageDown size={12} style={{ verticalAlign: -2 }} /> Export PNG</button>
       <select value={dpi} onChange={(e) => { exportDpi = Number(e.target.value); setDpi(exportDpi); }} title="PNG resolution" data-testid="png-dpi">
         {[150, 300, 600].map((d) => <option key={d} value={d}>{d} DPI ({pageSizePx(l, d).w}×{pageSizePx(l, d).h})</option>)}

@@ -5,7 +5,7 @@ import { describe, it, expect } from 'vitest';
 import { deflateSync, inflateSync } from 'node:zlib';
 import {
   createA4Layout, frameRects, framePxBoxes, pageSizeMm, pageSizePx, imageRectInFrame, visibleRect, setImageSizeMm,
-  alignImage, panImage, zoomImage, setMode, effectivePpi, validateLayout, contentRect, PT_PER_MM, type PrintLayout, type Frame,
+  alignImage, panImage, zoomImage, setMode, effectivePpi, validateLayout, contentRect, PT_PER_MM, layoutGuidesPx, type PrintLayout, type Frame,
 } from './layout';
 import { buildPdf } from './pdf';
 import { setPngDpi, readPngDpi, crc32 } from './png';
@@ -205,5 +205,25 @@ describe('PNG DPI', () => {
     expect(readPngDpi(out)).toBe(300);
     expect(readPngDpi(setPngDpi(out, 600))).toBe(600);
     expect(setPngDpi(out, 600).length).toBe(out.length);
+  });
+});
+
+describe('layout guides for layered export', () => {
+  it('A4 portrait top/bottom, no margins: one horizontal guide at the split (1754 px)', () => {
+    expect(layoutGuidesPx(layout())).toEqual([{ orientation: 'h', position: 1754 }]);
+  });
+  it('A4 landscape left/right: one vertical guide at the split', () => {
+    expect(layoutGuidesPx(layout({ orientation: 'landscape', split: 'vertical' }))).toEqual([{ orientation: 'v', position: 1754 }]);
+  });
+  it('adds content-edge guides for margins and both split edges for a gap', () => {
+    const m = 8.55;
+    const g = layoutGuidesPx(layout({ margins: { top: m, right: m, bottom: m, left: m }, gap: 5 }));
+    const [a, b] = framePxBoxes(layout({ margins: { top: m, right: m, bottom: m, left: m }, gap: 5 }));
+    expect(g).toEqual([
+      { orientation: 'h', position: a.y0 }, { orientation: 'h', position: a.y1 },
+      { orientation: 'h', position: b.y0 }, { orientation: 'h', position: b.y1 },
+      { orientation: 'v', position: a.x0 }, { orientation: 'v', position: a.x1 },
+    ]);
+    expect(a.y0).toBe(101); // 8.55 mm at 300 DPI
   });
 });

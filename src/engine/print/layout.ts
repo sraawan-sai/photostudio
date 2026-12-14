@@ -131,6 +131,26 @@ export function framePxBoxes(l: PrintLayout, dpi = l.dpi): [PxBox, PxBox] {
 
 export interface PxBox { x0: number; y0: number; x1: number; y1: number }
 
+/**
+ * Guides (in device pixels) for exporting a layout to a layered format: the
+ * content-area edges when there are margins, and both edges of the split
+ * (one line when the gap is 0). Same edge rounding as the frame pixel boxes.
+ */
+export function layoutGuidesPx(l: PrintLayout, dpi = l.dpi): { orientation: 'h' | 'v'; position: number }[] {
+  const [a, b] = framePxBoxes(l, dpi);
+  const pg = pageSizePx(l, dpi);
+  const h = new Set<number>(), v = new Set<number>();
+  // content edges (only where they are not the page edge)
+  for (const y of [a.y0, l.split === 'horizontal' ? b.y1 : a.y1]) if (y > 0 && y < pg.h) h.add(y);
+  for (const x of [a.x0, l.split === 'vertical' ? b.x1 : a.x1]) if (x > 0 && x < pg.w) v.add(x);
+  // split edges
+  if (l.split === 'horizontal') { h.add(a.y1); h.add(b.y0); } else { v.add(a.x1); v.add(b.x0); }
+  return [
+    ...[...h].sort((p, q) => p - q).map((position) => ({ orientation: 'h' as const, position })),
+    ...[...v].sort((p, q) => p - q).map((position) => ({ orientation: 'v' as const, position })),
+  ];
+}
+
 const hf = (a: HAlign) => (a === 'left' ? 0 : a === 'center' ? 0.5 : 1);
 const vf = (a: VAlign) => (a === 'top' ? 0 : a === 'middle' ? 0.5 : 1);
 
