@@ -13,3 +13,5 @@ export * from './render/CanvasRenderer';
 export * from './print/layout';
 export * from './print/pdf';
 export * from './print/png';
+// PSD export (engine/psd) is not re-exported here: it pulls in ag-psd, so the UI
+// loads it on demand with a dynamic import to keep startup fast.

@@ -82,6 +82,28 @@ export async function exportPNG(): Promise<void> {
   if (saved) status(`Exported ${saved}`);
 }
 
+export async function exportPSD(): Promise<void> {
+  const d = activeDocument();
+  if (!d) return;
+  const { exportPsdBytes, psdExportIssues } = await import('@engine/psd/psd');
+  const errors = psdExportIssues(d).filter((i) => i.level === 'error');
+  if (errors.length) {
+    useDialogs.getState().showAlert('Cannot export as PSD', errors.map((e) => e.message).join('\n'));
+    return;
+  }
+  status('Writing PSD…');
+  let bytes: Uint8Array;
+  try {
+    bytes = exportPsdBytes(d);
+  } catch (e) {
+    useDialogs.getState().showAlert('PSD export failed', (e as Error).message || String(e));
+    return;
+  }
+  const name = d.name.replace(/\.[^.]+$/, '') + '.psd';
+  const saved = await saveBytes(name, bytes, 'image/vnd.adobe.photoshop');
+  status(saved ? `Exported ${saved} (${d.layers.length} layer${d.layers.length === 1 ? '' : 's'})` : 'PSD export cancelled');
+}
+
 function toolCommands(): Command[] {
   const keys = [...new Set(TOOLS.filter((t) => t.key).map((t) => t.key!))];
   return keys.map((k) => {
@@ -103,6 +125,7 @@ export const COMMANDS: Command[] = [
   { id: 'file.save', label: 'Save', menu: 'File', key: 'Mod+S', sep: true, phase: 9 },
   { id: 'file.saveAs', label: 'Save As…', menu: 'File', key: 'Mod+Shift+S', phase: 9 },
   { id: 'file.exportPng', label: 'Quick Export as PNG', menu: 'File', submenu: 'Export', needsDoc: true, run: exportPNG },
+  { id: 'file.exportPsd', label: 'Export as PSD (layered)…', menu: 'File', submenu: 'Export', needsDoc: true, run: exportPSD },
   { id: 'file.exportAs', label: 'Export As…', menu: 'File', submenu: 'Export', key: 'Mod+Alt+Shift+W', phase: 9 },
   { id: 'file.automateBatch', label: 'Batch…', menu: 'File', submenu: 'Automate', phase: 13 },
   { id: 'file.printLayout', label: 'Print Layout Workspace', menu: 'File', sep: true, checked: () => usePrint.getState().mode === 'print', run: () => usePrint.getState().setMode(usePrint.getState().mode === 'print' ? 'edit' : 'print') },

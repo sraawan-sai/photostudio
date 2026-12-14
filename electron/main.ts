@@ -3,7 +3,7 @@
  * Owns windows, native dialogs and filesystem access. The renderer never touches
  * Node directly: everything goes through the narrow, validated IPC surface below.
  */
-import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, screen, shell } from 'electron';
 import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -21,11 +21,16 @@ const IMAGE_FILTERS = [
 ];
 
 function createWindow(): void {
+  // Fit the window to the usable screen area instead of a fixed size.
+  const work = screen.getPrimaryDisplay().workAreaSize;
+  const width = Math.min(1600, work.width);
+  const height = Math.min(1000, work.height);
   const win = new BrowserWindow({
-    width: 1600,
-    height: 1000,
-    minWidth: 1024,
-    minHeight: 640,
+    width,
+    height,
+    minWidth: Math.min(1024, width),
+    minHeight: Math.min(640, height),
+    autoHideMenuBar: true,
     backgroundColor: '#1e1e1e',
     title: 'PhotoStudio',
     show: false,
@@ -94,6 +99,10 @@ ipcMain.on('win:setTitle', (e, title: unknown) => {
 });
 
 app.whenReady().then(() => {
+  // The app draws its own menu bar; remove Electron's default in-window one on
+  // Windows/Linux. On macOS the menu lives in the system bar and provides the
+  // Cmd+C/V/Z edit shortcuts for text fields, so it is kept there.
+  if (process.platform !== 'darwin') Menu.setApplicationMenu(null);
   createWindow();
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();

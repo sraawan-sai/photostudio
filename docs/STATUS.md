@@ -43,7 +43,8 @@ This uses electron-updater with GitHub Releases. It checks at start-up and every
 - Layers are full-document 8-bit RGBA buffers. Tiling and copy-on-write come in Phase 2.
 - Only Normal blending renders. Other blend modes are saved on the layer and render from Phase 6.
 - Thumbnails use nearest-neighbour sampling. The Navigator recomputes only when layer content changes.
-- Saving (Save/Save As), PSD and the native project format: Phase 9. Export is PNG only.
+- Saving (Save/Save As) and the native project format: Phase 9. Export is PNG, plus **File › Export › Export as PSD (layered)** (early Phase 9 slice): every raster layer with name, opacity, visibility, blend mode and lock, plus guides, resolution and a composite preview, via `ag-psd` (`src/engine/psd`, loaded on demand). 8-bit RGB only; other modes are refused with a message, never silently converted. PSD import, masks, groups, text, adjustment layers and effects are not written yet (no such layers exist yet).
+- Windows/Linux: Electron's default native menu is removed (the app draws its own); the main window is sized to fit the screen's work area.
 - Grayscale/CMYK and 16/32-bit options are visible in New Document but disabled until Phase 10.
 - Pen pressure and tilt are configurable in Brush Settings but have no effect until Phase 4.
 - Panels dock in the left and right columns. Floating panel windows are not implemented yet (planned for Phase 14).
