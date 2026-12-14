@@ -1,6 +1,7 @@
 /** Renderer side of the auto-updater: mirrors main-process status into a store. */
 import { create } from 'zustand';
 import { desktop } from './platform';
+import { APP_VERSION } from '../version';
 
 export type UpdateStatus =
   | { state: 'idle' | 'dev' | 'checking' | 'unsupported'; version: string }
@@ -13,7 +14,7 @@ export type UpdateStatus =
 interface UpdateStore { status: UpdateStatus; dismissed: boolean; manual: boolean; set(s: UpdateStatus): void; dismiss(): void }
 
 export const useUpdates = create<UpdateStore>((set) => ({
-  status: { state: desktop ? 'idle' : 'unsupported', version: '0.1.0' },
+  status: { state: desktop ? 'idle' : 'unsupported', version: APP_VERSION },
   dismissed: false,
   manual: false,
   set: (status) => set({ status, dismissed: false }),
@@ -29,7 +30,7 @@ export function initUpdates(): () => void {
 
 export async function checkForUpdates(): Promise<void> {
   useUpdates.setState({ manual: true });
-  if (!desktop?.updates) { useUpdates.getState().set({ state: 'unsupported', version: '0.1.0' }); return; }
+  if (!desktop?.updates) { useUpdates.getState().set({ state: 'unsupported', version: APP_VERSION }); return; }
   useUpdates.getState().set((await desktop.updates.check()) as UpdateStatus);
 }
 

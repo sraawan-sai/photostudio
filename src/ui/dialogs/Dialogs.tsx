@@ -13,6 +13,7 @@ import { COMMANDS, effectiveKey } from '../../app/commands';
 import { isMac } from '../../app/platform';
 import { DOC_PRESETS } from '../presets';
 import { ROADMAP } from '../../app/roadmap';
+import { APP_VERSION } from '../../version';
 import { checkForUpdates } from '../../app/updates';
 
 function Modal({ title, children, footer, width, onClose, testId }: { title: string; children: React.ReactNode; footer?: React.ReactNode; width?: number; onClose: () => void; testId?: string }) {
@@ -248,7 +249,7 @@ function StatusDialog({ onClose }: { onClose: () => void }) {
 function AboutDialog({ onClose }: { onClose: () => void }) {
   return (
     <Modal title="About PhotoStudio" onClose={onClose} width={420} footer={<button className="btn primary" onClick={onClose}>OK</button>}>
-      <div style={{ fontSize: 22, fontWeight: 700, color: 'var(--accent)' }}>PhotoStudio 0.1.0</div>
+      <div style={{ fontSize: 22, fontWeight: 700, color: 'var(--accent)' }}>PhotoStudio {APP_VERSION}</div>
       <p>Professional image editor — Phase 1: desktop foundation and workspace.</p>
       <p className="muted small">Electron · React · TypeScript · Zustand · custom Canvas renderer (GPU renderer in Phase 2).</p>
       <p className="small">Updates: checked automatically at start-up and every 4 hours, downloaded in the background, installed on restart.</p>
