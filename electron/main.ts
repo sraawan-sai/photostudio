@@ -16,7 +16,7 @@ const DEV_URL = process.env.VITE_DEV_SERVER_URL;
 const grantedPaths = new Set<string>();
 
 const IMAGE_FILTERS = [
-  { name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'] },
+  { name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'psd'] },
   { name: 'All Files', extensions: ['*'] },
 ];
 

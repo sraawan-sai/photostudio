@@ -299,8 +299,8 @@ export function Dialogs() {
       {open === 'save-workspace' && <SaveWorkspaceDialog onClose={close} />}
       {open === 'new-guide' && <NewGuideDialog onClose={close} />}
       {alert && (
-        <Modal title={alert.title} onClose={closeAlert} width={400} footer={<button className="btn primary" onClick={closeAlert}>OK</button>}>
-          <p style={{ margin: 0 }}>{alert.body}</p>
+        <Modal title={alert.title} onClose={closeAlert} width={460} footer={<button className="btn primary" onClick={closeAlert}>OK</button>}>
+          <p style={{ margin: 0, whiteSpace: 'pre-line', maxHeight: 320, overflowY: 'auto' }}>{alert.body}</p>
         </Modal>
       )}
     </>

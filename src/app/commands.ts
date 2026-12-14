@@ -46,6 +46,7 @@ const status = (m: string) => useInfo.getState().set({ message: m });
 export async function openImages(asLayers = false): Promise<void> {
   const files = await pickImageFiles();
   for (const f of files) {
+    if (/\.psd$/i.test(f.name)) { await openPsd(f, asLayers); continue; }
     try {
       const img = await decodeImage(f.blob);
       if (asLayers && activeDocument()) {
@@ -66,6 +67,38 @@ export async function openImages(asLayers = false): Promise<void> {
     } catch (e) {
       useDialogs.getState().showAlert('Could not open file', `${f.name}: ${(e as Error).message || 'unsupported or corrupt image'}`);
     }
+  }
+}
+
+/**
+ * Open a PSD as a layered document, or (Place Embedded) add its flattened image
+ * as one layer. Anything changed on the way in is shown to the user.
+ */
+async function openPsd(f: { name: string; blob: Blob }, asLayer: boolean): Promise<void> {
+  status(`Reading ${f.name}…`);
+  const { importPsd } = await import('@engine/psd/psdImport');
+  const { doc, issues } = importPsd(new Uint8Array(await f.blob.arrayBuffer()), f.name);
+  const errors = issues.filter((i) => i.level === 'error');
+  if (!doc || errors.length) {
+    useDialogs.getState().showAlert('Could not open PSD', `${f.name}:\n${errors.map((e) => e.message).join('\n')}`);
+    status(`Could not open ${f.name}`);
+    return;
+  }
+  const target = activeDocument();
+  if (asLayer && target) {
+    docCommands.placeImagePixels(target, f.name.replace(/\.[^.]+$/, ''), doc.composite(), doc.width, doc.height);
+    status(`Placed ${f.name} as one layer (${doc.width}×${doc.height})`);
+    return;
+  }
+  useDocuments.getState().addExisting(doc);
+  requestAnimationFrame(withVp((vp) => vp.fitOnScreen()));
+  status(`Opened ${f.name} (${doc.width}×${doc.height}, ${doc.layers.length} layer${doc.layers.length === 1 ? '' : 's'})`);
+  const warnings = issues.filter((i) => i.level === 'warning');
+  if (warnings.length) {
+    useDialogs.getState().showAlert(
+      `Opened ${f.name} with ${warnings.length} change${warnings.length === 1 ? '' : 's'}`,
+      warnings.map((w) => `• ${w.message}`).join('\n'),
+    );
   }
 }
 

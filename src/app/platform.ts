@@ -26,7 +26,7 @@ export async function pickImageFiles(): Promise<{ name: string; blob: Blob }[]> 
   return new Promise((resolve) => {
     const input = document.createElement('input');
     input.type = 'file';
-    input.accept = 'image/*';
+    input.accept = 'image/*,.psd';
     input.multiple = true;
     input.onchange = () => resolve([...(input.files ?? [])].map((f) => ({ name: f.name, blob: f })));
     input.click();
