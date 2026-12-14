@@ -8,6 +8,8 @@ import { useShortcuts } from '../../store/shortcutStore';
 import { useDocuments } from '../../store/documentStore';
 import { useView } from '../../store/viewStore';
 import { usePrint } from '../../store/printStore';
+import { APP_VERSION } from '../../version';
+import logoUrl from '../assets/logo.png';
 
 const MENUS: MenuName[] = ['File', 'Edit', 'Image', 'Layer', 'Type', 'Select', 'Filter', 'View', 'Window', 'Help'];
 
@@ -146,7 +148,7 @@ export function MenuBar() {
 
   return (
     <div className="menubar" role="menubar">
-      <div className="logo">Ps</div>
+      <div className="logo" title={`PhotoStudio ${APP_VERSION}`}><img src={logoUrl} alt="PhotoStudio" width={18} height={18} draggable={false} /></div>
       {MENUS.map((m) => (
         <div
           key={m}

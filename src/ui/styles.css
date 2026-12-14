@@ -49,7 +49,8 @@ input[type='checkbox'] { accent-color: var(--accent); margin: 0 4px 0 0; }
 
 /* Menu bar */
 .menubar { display: flex; align-items: stretch; background: var(--bg-menu); border-bottom: 1px solid var(--border); padding-left: 6px; }
-.menubar .logo { display: flex; align-items: center; padding: 0 10px 0 4px; font-weight: 700; color: var(--accent); letter-spacing: 0.3px; }
+.menubar .logo { display: flex; align-items: center; padding: 0 10px 0 6px; }
+.menubar .logo img { display: block; width: 18px; height: 18px; }
 .menubar .top { padding: 0 9px; display: flex; align-items: center; cursor: default; border-radius: 3px; }
 .menubar .top.open, .menubar .top:hover { background: var(--bg-hover); }
 .menu { position: fixed; z-index: 1000; min-width: 230px; background: var(--bg-menu); border: 1px solid var(--border); box-shadow: 0 8px 24px rgba(0,0,0,.45); padding: 4px 0; border-radius: 4px; }
