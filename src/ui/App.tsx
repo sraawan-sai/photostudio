@@ -11,6 +11,8 @@ import { usePrint } from '../store/printStore';
 import { PrintWorkspace } from './print/PrintWorkspace';
 import { UpdateToast } from './chrome/UpdateToast';
 import { initUpdates } from '../app/updates';
+import { openFiles } from '../app/commands';
+import { desktop, toPicked } from '../app/platform';
 
 export function App() {
   const theme = useWorkspace((s) => s.theme);
@@ -21,9 +23,24 @@ export function App() {
   useEffect(() => installKeyboard(), []);
   useEffect(() => initUpdates(), []);
   useEffect(() => {
-    const stop = (e: DragEvent) => { if (e.dataTransfer?.types.includes('Files')) e.preventDefault(); };
-    window.addEventListener('dragover', stop); window.addEventListener('drop', stop);
-    return () => { window.removeEventListener('dragover', stop); window.removeEventListener('drop', stop); };
+    const over = (e: DragEvent) => { if (e.dataTransfer?.types.includes('Files')) e.preventDefault(); };
+    // Files dropped anywhere in the editor open as documents. The print workspace
+    // handles drops onto its frames itself, so it is left alone here.
+    const drop = (e: DragEvent) => {
+      if (!e.dataTransfer?.types.includes('Files')) return;
+      e.preventDefault();
+      if (usePrint.getState().mode === 'print') return;
+      const files = [...e.dataTransfer.files].map((f) => ({ name: f.name, blob: f as Blob }));
+      if (files.length) void openFiles(files);
+    };
+    window.addEventListener('dragover', over); window.addEventListener('drop', drop);
+    return () => { window.removeEventListener('dragover', over); window.removeEventListener('drop', drop); };
+  }, []);
+  useEffect(() => {
+    // Files opened from the OS: at launch (double-click / Open with) and while running.
+    if (!desktop) return;
+    void desktop.takePendingFiles?.().then((f) => { if (f.length) void openFiles(toPicked(f)); });
+    return desktop.onOpenFiles?.((f) => void openFiles(toPicked(f)));
   }, []);
   return (
     <div className="app">

@@ -4,7 +4,7 @@
  * Node directly: everything goes through the narrow, validated IPC surface below.
  */
 import { app, BrowserWindow, dialog, ipcMain, Menu, screen, shell } from 'electron';
-import { readFile, writeFile } from 'node:fs/promises';
+import { readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setupAutoUpdater } from './updater.js';
@@ -15,10 +15,58 @@ const DEV_URL = process.env.VITE_DEV_SERVER_URL;
 /** Paths the user picked through a native dialog. Only these may be read/written. */
 const grantedPaths = new Set<string>();
 
+const IMAGE_EXTENSIONS = ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'psd'];
 const IMAGE_FILTERS = [
-  { name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'psd'] },
+  { name: 'Images', extensions: IMAGE_EXTENSIONS },
   { name: 'All Files', extensions: ['*'] },
 ];
+
+type OpenedFile = { name: string; path: string; data: Uint8Array };
+
+let mainWindow: BrowserWindow | null = null;
+/** Files handed to us by the OS before the renderer asked for them. */
+let pendingPaths: string[] = [];
+let rendererReady = false;
+
+/**
+ * Image files among command-line arguments (double-click / "Open with" in the
+ * OS file manager passes the file path as an argument).
+ */
+async function imagePathsFromArgv(argv: string[]): Promise<string[]> {
+  const out: string[] = [];
+  for (const a of argv.slice(1)) {
+    if (!a || a.startsWith('-')) continue;
+    const ext = path.extname(a).slice(1).toLowerCase();
+    if (!IMAGE_EXTENSIONS.includes(ext)) continue;
+    try {
+      if ((await stat(a)).isFile()) out.push(path.resolve(a));
+    } catch { /* not a file: ignore */ }
+  }
+  return out;
+}
+
+async function readOpened(paths: string[]): Promise<OpenedFile[]> {
+  const out: OpenedFile[] = [];
+  for (const p of paths) {
+    grantedPaths.add(p);
+    out.push({ name: path.basename(p), path: p, data: new Uint8Array(await readFile(p)) });
+  }
+  return out;
+}
+
+/** Open files the OS gave us: now if the UI is up, otherwise when it asks. */
+async function openFromOS(paths: string[]): Promise<void> {
+  if (!paths.length) return;
+  if (!rendererReady || !mainWindow) { pendingPaths.push(...paths); return; }
+  mainWindow.webContents.send('fs:openFiles', await readOpened(paths));
+}
+
+function focusMainWindow(): void {
+  if (!mainWindow) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+}
 
 function createWindow(): void {
   // Fit the window to the usable screen area instead of a fixed size.
@@ -43,6 +91,8 @@ function createWindow(): void {
     },
   });
 
+  mainWindow = win;
+  win.on('closed', () => { if (mainWindow === win) { mainWindow = null; rendererReady = false; } });
   win.once('ready-to-show', () => win.show());
   setupAutoUpdater(win);
 
@@ -67,12 +117,15 @@ ipcMain.handle('fs:openImages', async (e) => {
     filters: IMAGE_FILTERS,
   });
   if (res.canceled) return [];
-  const out: { name: string; path: string; data: Uint8Array }[] = [];
-  for (const p of res.filePaths) {
-    grantedPaths.add(p);
-    out.push({ name: path.basename(p), path: p, data: new Uint8Array(await readFile(p)) });
-  }
-  return out;
+  return readOpened(res.filePaths);
+});
+
+/** The renderer calls this once it is ready; returns files the OS passed in at launch. */
+ipcMain.handle('fs:takePendingFiles', async (e) => {
+  if (mainWindow && e.sender === mainWindow.webContents) rendererReady = true;
+  const paths = pendingPaths;
+  pendingPaths = [];
+  return readOpened(paths);
 });
 
 ipcMain.handle('fs:saveAs', async (e, suggestedName: unknown, data: unknown) => {
@@ -98,11 +151,30 @@ ipcMain.on('win:setTitle', (e, title: unknown) => {
   if (typeof title === 'string') BrowserWindow.fromWebContents(e.sender)?.setTitle(title.slice(0, 200));
 });
 
-app.whenReady().then(() => {
+// One app instance: opening a file while PhotoStudio runs sends it to the open window.
+const gotInstanceLock = app.requestSingleInstanceLock();
+if (!gotInstanceLock) {
+  app.quit();
+} else {
+  app.on('second-instance', (_e, argv) => {
+    focusMainWindow();
+    void imagePathsFromArgv(argv).then(openFromOS);
+  });
+}
+
+// macOS delivers files opened from Finder through this event instead of argv.
+app.on('open-file', (e, filePath) => {
+  e.preventDefault();
+  void openFromOS([filePath]);
+});
+
+app.whenReady().then(async () => {
+  if (!gotInstanceLock) return; // a running instance received our files
   // The app draws its own menu bar; remove Electron's default in-window one on
   // Windows/Linux. On macOS the menu lives in the system bar and provides the
   // Cmd+C/V/Z edit shortcuts for text fields, so it is kept there.
   if (process.platform !== 'darwin') Menu.setApplicationMenu(null);
+  pendingPaths.push(...(await imagePathsFromArgv(process.argv)));
   createWindow();
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();

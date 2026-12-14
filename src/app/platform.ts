@@ -2,6 +2,8 @@
 export interface DesktopAPI {
   isDesktop: true;
   openImages(): Promise<{ name: string; path: string; data: Uint8Array }[]>;
+  takePendingFiles?(): Promise<{ name: string; path: string; data: Uint8Array }[]>;
+  onOpenFiles?(cb: (files: { name: string; path: string; data: Uint8Array }[]) => void): () => void;
   saveAs(name: string, data: Uint8Array): Promise<string | null>;
   write(path: string, data: Uint8Array): Promise<boolean>;
   appInfo(): Promise<{ platform: string; version: string }>;
@@ -18,11 +20,14 @@ declare global { interface Window { photostudio?: DesktopAPI } }
 export const desktop: DesktopAPI | undefined = typeof window !== 'undefined' ? window.photostudio : undefined;
 export const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 
-export async function pickImageFiles(): Promise<{ name: string; blob: Blob }[]> {
-  if (desktop) {
-    const files = await desktop.openImages();
-    return files.map((f) => ({ name: f.name, blob: new Blob([f.data as unknown as BlobPart]) }));
-  }
+export type PickedFile = { name: string; blob: Blob };
+
+/** Files delivered by the desktop shell (dialog, double-click, Open with) as blobs. */
+export const toPicked = (files: { name: string; data: Uint8Array }[]): PickedFile[] =>
+  files.map((f) => ({ name: f.name, blob: new Blob([f.data as unknown as BlobPart]) }));
+
+export async function pickImageFiles(): Promise<PickedFile[]> {
+  if (desktop) return toPicked(await desktop.openImages());
   return new Promise((resolve) => {
     const input = document.createElement('input');
     input.type = 'file';

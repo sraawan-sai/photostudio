@@ -11,7 +11,7 @@ import { useDialogs } from '../store/dialogStore';
 import { useWorkspace } from '../store/workspaceStore';
 import { useShortcuts } from '../store/shortcutStore';
 import { useInfo } from '../store/infoStore';
-import { decodeImage, pickImageFiles, saveBytes } from './platform';
+import { decodeImage, pickImageFiles, saveBytes, type PickedFile } from './platform';
 import { usePrint } from '../store/printStore';
 import { checkForUpdates } from './updates';
 import { createA4Layout } from '@engine/index';
@@ -44,7 +44,11 @@ const withDoc = (fn: (d: PSDocument) => void) => () => { const d = activeDocumen
 const status = (m: string) => useInfo.getState().set({ message: m });
 
 export async function openImages(asLayers = false): Promise<void> {
-  const files = await pickImageFiles();
+  await openFiles(await pickImageFiles(), asLayers);
+}
+
+/** Open (or place) files from any source: the Open dialog, a drop, or the OS (double-click / Open with). */
+export async function openFiles(files: PickedFile[], asLayers = false): Promise<void> {
   for (const f of files) {
     if (/\.psd$/i.test(f.name)) { await openPsd(f, asLayers); continue; }
     try {

@@ -51,6 +51,14 @@
       ],
       "artifactName": "PhotoStudio-Setup-${version}.${ext}"
     },
+    "fileAssociations": [
+      {
+        "ext": "psd",
+        "name": "Photoshop Document",
+        "description": "Photoshop Document",
+        "role": "Editor"
+      }
+    ],
     "nsis": {
       "oneClick": false,
       "perMachine": false,

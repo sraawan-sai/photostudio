@@ -7,6 +7,14 @@ import { contextBridge, ipcRenderer } from 'electron';
 const api = {
   isDesktop: true as const,
   openImages: (): Promise<{ name: string; path: string; data: Uint8Array }[]> => ipcRenderer.invoke('fs:openImages'),
+  /** Files the OS passed in at launch (double-click / Open with). Call once when the UI is ready. */
+  takePendingFiles: (): Promise<{ name: string; path: string; data: Uint8Array }[]> => ipcRenderer.invoke('fs:takePendingFiles'),
+  /** Files opened from the OS while the app is running. Returns an unsubscribe function. */
+  onOpenFiles: (cb: (files: { name: string; path: string; data: Uint8Array }[]) => void): (() => void) => {
+    const h = (_e: unknown, files: { name: string; path: string; data: Uint8Array }[]) => cb(files);
+    ipcRenderer.on('fs:openFiles', h);
+    return () => ipcRenderer.removeListener('fs:openFiles', h);
+  },
   saveAs: (suggestedName: string, data: Uint8Array): Promise<string | null> =>
     ipcRenderer.invoke('fs:saveAs', suggestedName, data),
   write: (filePath: string, data: Uint8Array): Promise<boolean> => ipcRenderer.invoke('fs:write', filePath, data),
