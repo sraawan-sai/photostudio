@@ -1,7 +1,7 @@
 {
   "name": "photostudio",
   "productName": "PhotoStudio",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Professional desktop image editor",
   "private": true,
   "main": "dist-electron/main.js",
