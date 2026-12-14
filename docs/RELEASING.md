@@ -11,6 +11,11 @@
 Code: `electron/updater.ts` (main process), `electron/preload.cts` (`window.photostudio.updates`), `src/app/updates.ts` and `src/ui/chrome/UpdateToast.tsx` (UI).
 
 ## One-time setup
+Done: releases are published to **github.com/sraawan-sai/photostudio** (`build.publish` and `repository.url` in `package.json`). The release workflow builds Windows only; add `macos-latest` to its matrix once Apple signing secrets exist.
+
+Copies installed from builds made before this (0.1.0–0.3.0) point at a placeholder feed and cannot update themselves: install the first GitHub release by hand once, and later versions arrive automatically.
+
+Original setup notes:
 1. Create a GitHub repository (public is simplest: private repos need a token on every client) and push this project.
 2. In `package.json`, replace `YOUR_GITHUB_USERNAME` in **both** `build.publish[0].owner` and `repository.url`.
 3. *(Recommended)* Add code-signing secrets; see the comments in `.github/workflows/release.yml`.
