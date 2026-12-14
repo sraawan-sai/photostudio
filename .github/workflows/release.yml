@@ -32,6 +32,14 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run typecheck
+      # Create the release before electron-builder uploads. Otherwise its parallel uploads each
+      # find no release and create one, leaving duplicate releases for the same tag.
+      - name: Create release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --title "${GITHUB_REF_NAME#v}" --notes "PhotoStudio ${GITHUB_REF_NAME#v}"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - name: Build and publish
         run: npm run release
         env:
