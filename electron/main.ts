@@ -21,6 +21,18 @@ const IMAGE_FILTERS = [
   { name: 'All Files', extensions: ['*'] },
 ];
 
+/** File types offered by the Save dialog, keyed by the extension of the suggested name. */
+const SAVE_TYPES: Record<string, string> = {
+  psd: 'Photoshop Document', png: 'PNG Image', pdf: 'PDF Document', jpg: 'JPEG Image', jpeg: 'JPEG Image', webp: 'WebP Image',
+};
+
+/** The path the user chose, with the expected extension added when they typed a name without one. */
+function withExtension(filePath: string, ext: string): string {
+  if (!ext) return filePath;
+  const cur = path.extname(filePath).slice(1).toLowerCase();
+  return cur === ext || (ext === 'jpg' && cur === 'jpeg') || (ext === 'jpeg' && cur === 'jpg') ? filePath : `${filePath}.${ext}`;
+}
+
 type OpenedFile = { name: string; path: string; data: Uint8Array };
 
 let mainWindow: BrowserWindow | null = null;
@@ -131,11 +143,18 @@ ipcMain.handle('fs:takePendingFiles', async (e) => {
 ipcMain.handle('fs:saveAs', async (e, suggestedName: unknown, data: unknown) => {
   if (typeof suggestedName !== 'string' || !(data instanceof Uint8Array)) throw new Error('Invalid arguments');
   const win = BrowserWindow.fromWebContents(e.sender);
-  const res = await dialog.showSaveDialog(win!, { defaultPath: suggestedName });
+  // A file-type filter makes Windows add the extension when the user types a bare
+  // name ("1" becomes "1.psd"); withExtension does the same on every platform.
+  const ext = path.extname(suggestedName).slice(1).toLowerCase();
+  const res = await dialog.showSaveDialog(win!, {
+    defaultPath: suggestedName,
+    ...(ext ? { filters: [{ name: SAVE_TYPES[ext] ?? `${ext.toUpperCase()} File`, extensions: [ext] }] } : {}),
+  });
   if (res.canceled || !res.filePath) return null;
-  grantedPaths.add(res.filePath);
-  await writeFile(res.filePath, data);
-  return res.filePath;
+  const filePath = withExtension(res.filePath, ext);
+  grantedPaths.add(filePath);
+  await writeFile(filePath, data);
+  return filePath;
 });
 
 ipcMain.handle('fs:write', async (_e, filePath: unknown, data: unknown) => {

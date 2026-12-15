@@ -5,7 +5,7 @@ import {
 } from 'lucide-react';
 import {
   frameRects, framePxBoxes, imageRectInFrame, visibleRect, effectivePpi, pageSizeMm, pageSizePx, validateLayout, fmtMm, PAPER_SIZES,
-  type Margins, type PaperName,
+  FRAME_COUNTS, gridOf, frameName, type Margins, type PaperName,
 } from '@engine/index';
 import { usePrint } from '../../store/printStore';
 import { useInfo } from '../../store/infoStore';
@@ -104,7 +104,9 @@ function PageSettings() {
   const marginPreset = m.top === 0 && m.right === 0 && m.bottom === 0 && m.left === 0 ? 'none' : [m.top, m.right, m.bottom, m.left].every((x) => x === 8.55) ? '8.55' : 'custom';
   const errs = validateLayout(l);
   const rects = frameRects(l), boxes = framePxBoxes(l), pg = pageSizeMm(l), px = pageSizePx(l);
-  const touching = l.gap === 0 && (l.split === 'horizontal' ? rects[0].y + rects[0].h === rects[1].y : rects[0].x + rects[0].w === rects[1].x);
+  // with no gap, neighbouring frames share their edges exactly (frameRects builds them from the same edge values)
+  const touching = l.gap === 0;
+  const grid = gridOf(l);
   return (
     <div className="print-side" data-testid="page-settings">
       <h4>Page</h4>
@@ -119,6 +121,17 @@ function PageSettings() {
           <button className={l.orientation === 'landscape' ? 'on' : ''} onClick={() => p.patchLayout({ orientation: 'landscape' })} data-testid="orient-landscape">Landscape</button>
         </div>
       </div>
+      <h4>Images per page</h4>
+      <div className="seg" style={{ marginBottom: 4 }} data-testid="frame-count">
+        {FRAME_COUNTS.map((n) => (
+          <button key={n} className={l.count === n ? 'on' : ''} onClick={() => p.patchLayout({ count: n })} data-testid={`count-${n}`}
+            title={n === 2 ? 'Two halves' : `${n} equal frames`}>{n}</button>
+        ))}
+      </div>
+      <div className="muted small" style={{ marginBottom: 8 }} data-testid="grid-shape">
+        {grid.cols} column{grid.cols > 1 ? 's' : ''} × {grid.rows} row{grid.rows > 1 ? 's' : ''}{l.count > 2 ? ' · switch Orientation to swap rows and columns' : ''}
+      </div>
+      {l.count === 2 && <>
       <h4>Split into two halves</h4>
       <div className="split-pick">
         <button className={l.split === 'horizontal' ? 'on' : ''} onClick={() => p.patchLayout({ split: 'horizontal' })} data-testid="split-horizontal" title="Two horizontal sections, one above the other">
@@ -132,6 +145,7 @@ function PageSettings() {
         <input type="number" min={5} max={95} step={0.1} value={Math.round(l.ratio * 1000) / 10} onChange={(e) => { const v = Number(e.target.value); if (v >= 5 && v <= 95) p.patchLayout({ ratio: v / 100 }); }} style={{ width: 64 }} />%
         <button className={`btn${l.ratio === 0.5 ? ' primary' : ''}`} onClick={() => p.patchLayout({ ratio: 0.5 })} data-testid="exact-5050" title="Distribute the two frames evenly">Exact 50/50</button>
       </div>
+      </>}
       <div className="prow"><label>Gap</label><MM value={l.gap} onCommit={(v) => p.patchLayout({ gap: v })} testId="gap" max={100} /></div>
       <h4>Margins</h4>
       <div className="seg" style={{ marginBottom: 6 }}>
@@ -166,21 +180,34 @@ function PageSettings() {
   );
 }
 
-function ImageProperties({ onPick }: { onPick(i: 0 | 1): void }) {
+function ImageProperties({ onPick }: { onPick(i: number): void }) {
   const l = usePrint((s) => s.layout);
   const sel = usePrint((s) => s.selected);
   const p = usePrint.getState();
-  const frame = l.frames[sel];
-  const fr = frameRects(l)[sel];
+  const frame = l.frames[sel] ?? l.frames[0]!;
+  const fr = frameRects(l)[sel] ?? frameRects(l)[0]!;
   const ir = imageRectInFrame(frame, fr);
   const vis = ir ? visibleRect(ir, fr) : null;
   const ppi = effectivePpi(frame, fr);
-  const names = l.split === 'horizontal' ? ['Top', 'Bottom'] : ['Left', 'Right'];
   return (
     <div className="print-side" data-testid="image-props">
-      <div className="seg" style={{ marginBottom: 8 }}>
-        {([0, 1] as const).map((i) => <button key={i} className={sel === i ? 'on' : ''} onClick={() => p.select(i)} data-testid={`select-frame-${i}`}>Image {i + 1} · {names[i]}</button>)}
-      </div>
+      {l.count === 2 ? (
+        <div className="seg" style={{ marginBottom: 8 }}>
+          {l.frames.map((_, i) => <button key={i} className={sel === i ? 'on' : ''} onClick={() => p.select(i)} data-testid={`select-frame-${i}`}>Image {i + 1} · {frameName(l, i)}</button>)}
+        </div>
+      ) : (
+        <>
+          <div className="frame-pick" style={{ display: 'grid', gridTemplateColumns: `repeat(${gridOf(l).cols}, 1fr)`, gap: 3, marginBottom: 4 }}>
+            {l.frames.map((f, i) => (
+              <button key={i} className={`btn${sel === i ? ' primary' : ''}`} onClick={() => p.select(i)} data-testid={`select-frame-${i}`}
+                title={`Image ${i + 1} · ${frameName(l, i)}${f.image ? ` – ${f.image.name}` : ' (empty)'}`}>
+                {i + 1}{f.image ? ' ✓' : ''}
+              </button>
+            ))}
+          </div>
+          <div className="muted small" style={{ marginBottom: 8 }}>Image {sel + 1} · {frameName(l, sel)}</div>
+        </>
+      )}
       <h4>Frame</h4>
       <div className="kv"><span>Size</span><b data-testid="sel-frame-size">{fmtMm(fr.w)} × {fmtMm(fr.h)} mm</b></div>
       <div className="kv"><span>Position</span><span>x {fmtMm(fr.x)} · y {fmtMm(fr.y)} mm</span></div>
@@ -220,10 +247,10 @@ function ImageProperties({ onPick }: { onPick(i: 0 | 1): void }) {
           <div className="prow"><label />
             <button className="btn" onClick={() => p.align(sel, 'center', 'middle')} data-testid="center-image"><Crosshair size={12} style={{ verticalAlign: -2 }} /> Center in frame</button>
           </div>
-          <div className={`kv ppi ${ppi! >= 300 ? 'ok' : ppi! >= 150 ? 'warn' : 'bad'}`}>
+          <div className={`kv ppi ${Math.round(ppi!) >= 300 ? 'ok' : Math.round(ppi!) >= 150 ? 'warn' : 'bad'}`}>
             <span>Effective</span><b>{Math.round(ppi!)} ppi</b>
           </div>
-          {ppi! < 300 && <div className="note warn">Below 300 ppi at this size; the print may look soft.</div>}
+          {Math.round(ppi!) < 300 && <div className="note warn">Below 300 ppi at this size; the print may look soft.</div>}
           <div className="prow" style={{ marginTop: 8 }}>
             <button className="btn" onClick={() => onPick(sel)}>Replace…</button>
             <button className="btn" onClick={() => p.removeImage(sel)}>Remove</button>
@@ -232,20 +259,25 @@ function ImageProperties({ onPick }: { onPick(i: 0 | 1): void }) {
       )}
       <h4>Arrange</h4>
       <div className="prow">
-        <button className="btn" onClick={() => p.swap()} disabled={!l.frames[0].image && !l.frames[1].image} data-testid="swap"><ArrowLeftRight size={12} style={{ verticalAlign: -2 }} /> Swap images</button>
-        <button className="btn" onClick={() => { ([0, 1] as const).forEach((i) => { p.fitMode(i, 'fill'); p.align(i, 'center', 'middle'); }); }} title="Fill both frames and centre both images">Fill &amp; center both</button>
+        <button className="btn" onClick={() => p.swap()} disabled={!l.frames.some((f) => f.image)} data-testid="swap"
+          title={l.count === 2 ? 'Swap the two images' : `Swap image ${sel + 1} with image ${(sel + 1) % l.frames.length + 1}`}>
+          <ArrowLeftRight size={12} style={{ verticalAlign: -2 }} /> {l.count === 2 ? 'Swap images' : 'Swap with next'}
+        </button>
+        <button className="btn" onClick={() => { l.frames.forEach((_, i) => { p.fitMode(i, 'fill'); p.align(i, 'center', 'middle'); }); }} title="Fill every frame and centre every image">Fill &amp; center all</button>
       </div>
-      <div className="note">Tips: drag inside a frame to reposition the image (switches to Crop). Alt+wheel scales the image. Drag the divider to change the split; it snaps back to exactly 50/50.</div>
+      <div className="note">Tips: drop several images at once to fill the empty frames in order. Drag inside a frame to reposition the image (switches to Crop). Alt+wheel scales the image.{l.count === 2 ? ' Drag the divider to change the split; it snaps back to exactly 50/50.' : ''}</div>
     </div>
   );
 }
 
 export function PrintWorkspace() {
   const view = useRef<PageViewHandle>(null);
-  const inputs = [useRef<HTMLInputElement>(null), useRef<HTMLInputElement>(null)];
+  const input = useRef<HTMLInputElement>(null);
+  const target = useRef(0);
   const preview = usePrint((s) => s.preview);
+  const count = usePrint((s) => s.layout.count);
   const msg = useInfo((s) => s.message);
-  const pick = (i: 0 | 1) => inputs[i]!.current?.click();
+  const pick = (i: number) => { target.current = i; input.current?.click(); };
   useEffect(() => { useInfo.getState().set({ message: '' }); }, []);
   return (
     <div className="print-ws">
@@ -254,14 +286,12 @@ export function PrintWorkspace() {
         <PageSettings />
         <div className="print-center">
           <PageView ref={view} onPickFile={pick} />
-          <div className="statusbar"><span>Drop two images onto the page — one per half.</span><span className="msg" data-testid="print-status">{msg}</span></div>
+          <div className="statusbar"><span>{count === 2 ? 'Drop two images onto the page — one per half.' : `Drop up to ${count} images onto the page — they fill the frames in order.`}</span><span className="msg" data-testid="print-status">{msg}</span></div>
         </div>
         <ImageProperties onPick={pick} />
       </div>
-      {([0, 1] as const).map((i) => (
-        <input key={i} ref={inputs[i]} type="file" accept="image/*" style={{ display: 'none' }} data-testid={`print-file-${i}`}
-          onChange={(e) => { const f = [...(e.target.files ?? [])]; e.target.value = ''; void loadFilesIntoFrames(f, i); }} />
-      ))}
+      <input ref={input} type="file" accept="image/*" multiple style={{ display: 'none' }} data-testid="print-file"
+        onChange={(e) => { const f = [...(e.target.files ?? [])]; e.target.value = ''; void loadFilesIntoFrames(f, target.current); }} />
       {preview && <PrintPreview onClose={() => usePrint.getState().setPreview(false)} />}
     </div>
   );

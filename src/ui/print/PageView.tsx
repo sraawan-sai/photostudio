@@ -3,7 +3,7 @@
  * pan/scale images inside frames, drag the divider to change the split.
  */
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef } from 'react';
-import { frameRects, contentRect, pageSizeMm, niceTickStep, fmtMm, type PrintLayout } from '@engine/index';
+import { frameRects, contentRect, pageSizeMm, niceTickStep, fmtMm, type PrintLayout, type RectMm } from '@engine/index';
 import { usePrint } from '../../store/printStore';
 import { drawFrames } from '../../app/printRender';
 import { getPrintBitmap, isImageFile, loadPrintImage } from '../../app/printImages';
@@ -14,11 +14,19 @@ export interface PageViewHandle { fit(): void; actualSize(): void; zoomBy(f: num
 
 function cssVar(n: string, f: string) { return getComputedStyle(document.documentElement).getPropertyValue(n).trim() || f; }
 
-export async function loadFilesIntoFrames(files: File[], first: 0 | 1) {
-  const imgs = files.filter(isImageFile).slice(0, 2);
+/**
+ * Put images into frames: the first into `first`, the rest into the following
+ * frames, empty ones first, so dropping 6 files on a 6-image page fills it.
+ */
+export async function loadFilesIntoFrames(files: File[], first: number) {
   const st = usePrint.getState();
+  const n = st.layout.frames.length;
+  const imgs = files.filter(isImageFile).slice(0, n);
+  const after = Array.from({ length: n - 1 }, (_, k) => (first + 1 + k) % n);
+  const empty = after.filter((i) => !st.layout.frames[i]!.image), filled = after.filter((i) => st.layout.frames[i]!.image);
+  const order = [first, ...empty, ...filled];
   for (let k = 0; k < imgs.length; k++) {
-    const target = (k === 0 ? first : first === 0 ? 1 : 0) as 0 | 1;
+    const target = order[k]!;
     try {
       st.placeImage(target, await loadPrintImage(imgs[k]!, imgs[k]!.name));
       st.select(target);
@@ -29,15 +37,15 @@ export async function loadFilesIntoFrames(files: File[], first: 0 | 1) {
   if (files.length && !imgs.length) useDialogs.getState().showAlert('Not an image', 'Drop PNG, JPEG, WebP, GIF or BMP files.');
 }
 
-export const PageView = forwardRef<PageViewHandle, { onPickFile(i: 0 | 1): void }>(function PageView({ onPickFile }, ref) {
+export const PageView = forwardRef<PageViewHandle, { onPickFile(i: number): void }>(function PageView({ onPickFile }, ref) {
   const wrap = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const hr = useRef<HTMLCanvasElement>(null);
   const vr = useRef<HTMLCanvasElement>(null);
   const view = useRef({ z: 2, ox: 40, oy: 40, w: 0, h: 0, fitted: false });
   const cursor = useRef<{ x: number; y: number } | null>(null);
-  const drag = useRef<null | { kind: 'pan-image'; i: 0 | 1; lastX: number; lastY: number; moved: boolean } | { kind: 'pan-view'; lastX: number; lastY: number } | { kind: 'divider' } | { kind: 'click-empty'; i: 0 | 1 }>(null);
-  const dropTarget = useRef<0 | 1 | null>(null);
+  const drag = useRef<null | { kind: 'pan-image'; i: number; lastX: number; lastY: number; moved: boolean } | { kind: 'pan-view'; lastX: number; lastY: number } | { kind: 'divider' } | { kind: 'click-empty'; i: number }>(null);
+  const dropTarget = useRef<number | null>(null);
   const raf = useRef(0);
   const layout = usePrint((s) => s.layout);
   const selected = usePrint((s) => s.selected);
@@ -52,14 +60,16 @@ export const PageView = forwardRef<PageViewHandle, { onPickFile(i: 0 | 1): void 
   }, []);
 
   const toMm = (sx: number, sy: number) => ({ x: (sx - view.current.ox) / view.current.z, y: (sy - view.current.oy) / view.current.z });
-  const frameAt = (mx: number, my: number): 0 | 1 | null => {
+  const frameAt = (mx: number, my: number): number | null => {
     const rs = frameRects(usePrint.getState().layout);
-    for (const i of [0, 1] as const) { const r = rs[i]; if (mx >= r.x && mx <= r.x + r.w && my >= r.y && my <= r.y + r.h) return i; }
-    return null;
+    const i = rs.findIndex((r) => mx >= r.x && mx <= r.x + r.w && my >= r.y && my <= r.y + r.h);
+    return i < 0 ? null : i;
   };
+  /** the draggable divider only exists for two images */
   const nearDivider = (sx: number, sy: number) => {
     const l = usePrint.getState().layout;
-    const [a, b] = frameRects(l);
+    if (l.count !== 2) return false;
+    const [a, b] = frameRects(l) as [RectMm, RectMm];
     const v = view.current;
     if (l.split === 'horizontal') {
       const ey = v.oy + ((a.y + a.h + b.y) / 2) * v.z;
@@ -87,8 +97,10 @@ export const PageView = forwardRef<PageViewHandle, { onPickFile(i: 0 | 1): void 
         if (l.frames[i]!.image && getPrintBitmap(l.frames[i]!.image!.imageId)) return;
         ctx.fillStyle = dropTarget.current === i ? 'rgba(45,140,235,.18)' : '#f1f1f1';
         ctx.fillRect(v.ox + r.x * z, v.oy + r.y * z, r.w * z, r.h * z);
-        ctx.fillStyle = '#8a8a8a'; ctx.textAlign = 'center'; ctx.font = '13px system-ui, sans-serif';
-        ctx.fillText(`Drop image ${i + 1} here or click to choose`, v.ox + (r.x + r.w / 2) * z, v.oy + (r.y + r.h / 2) * z);
+        ctx.fillStyle = '#8a8a8a'; ctx.textAlign = 'center';
+        const cx = v.ox + (r.x + r.w / 2) * z, cy = v.oy + (r.y + r.h / 2) * z;
+        if (l.count === 2) { ctx.font = '13px system-ui, sans-serif'; ctx.fillText(`Drop image ${i + 1} here or click to choose`, cx, cy); }
+        else { ctx.font = '12px system-ui, sans-serif'; ctx.fillText(`Image ${i + 1}`, cx, cy - 8); ctx.fillText('drop or click', cx, cy + 10); }
       });
       drawFrames(ctx, l, z, v.ox, v.oy, false);
       // margin guides
@@ -112,12 +124,14 @@ export const PageView = forwardRef<PageViewHandle, { onPickFile(i: 0 | 1): void 
         ctx.fillRect(x + 6, y + 6, tw, 18);
         ctx.fillStyle = '#fff'; ctx.fillText(label, x + 12, y + 19);
       });
-      // divider
+      // divider (two images only: it can be dragged)
       const [a] = rects;
-      ctx.strokeStyle = 'rgba(0,200,255,.95)'; ctx.lineWidth = 1; ctx.beginPath();
-      if (l.split === 'horizontal') { const yy = Math.round(v.oy + (a!.y + a!.h) * z) + 0.5; ctx.moveTo(v.ox - 12, yy); ctx.lineTo(v.ox + pg.w * z + 12, yy); }
-      else { const xx = Math.round(v.ox + (a!.x + a!.w) * z) + 0.5; ctx.moveTo(xx, v.oy - 12); ctx.lineTo(xx, v.oy + pg.h * z + 12); }
-      ctx.stroke();
+      if (l.count === 2 && a) {
+        ctx.strokeStyle = 'rgba(0,200,255,.95)'; ctx.lineWidth = 1; ctx.beginPath();
+        if (l.split === 'horizontal') { const yy = Math.round(v.oy + (a.y + a.h) * z) + 0.5; ctx.moveTo(v.ox - 12, yy); ctx.lineTo(v.ox + pg.w * z + 12, yy); }
+        else { const xx = Math.round(v.ox + (a.x + a.w) * z) + 0.5; ctx.moveTo(xx, v.oy - 12); ctx.lineTo(xx, v.oy + pg.h * z + 12); }
+        ctx.stroke();
+      }
       ctx.strokeStyle = 'rgba(0,0,0,.35)'; ctx.strokeRect(Math.round(v.ox) - 0.5, Math.round(v.oy) - 0.5, pg.w * z + 1, pg.h * z + 1);
       drawRulers(l);
     });
@@ -202,8 +216,8 @@ export const PageView = forwardRef<PageViewHandle, { onPickFile(i: 0 | 1): void 
       const v = view.current, m = toMm(sx, sy);
       if (e.altKey) {
         const i = frameAt(m.x, m.y);
-        if (i !== null && usePrint.getState().layout.frames[i].image) {
-          const fr = frameRects(usePrint.getState().layout)[i];
+        const fr = i !== null ? frameRects(usePrint.getState().layout)[i] : undefined;
+        if (i !== null && fr && usePrint.getState().layout.frames[i]!.image) {
           usePrint.getState().zoom(i, Math.exp(-e.deltaY * 0.002), m.x - fr.x, m.y - fr.y);
         }
         return;
@@ -229,7 +243,7 @@ export const PageView = forwardRef<PageViewHandle, { onPickFile(i: 0 | 1): void 
     const m = toMm(p.x, p.y), i = frameAt(m.x, m.y);
     if (i === null) { drag.current = { kind: 'pan-view', lastX: p.x, lastY: p.y }; return; }
     usePrint.getState().select(i);
-    if (usePrint.getState().layout.frames[i].image) drag.current = { kind: 'pan-image', i, lastX: p.x, lastY: p.y, moved: false };
+    if (usePrint.getState().layout.frames[i]!.image) drag.current = { kind: 'pan-image', i, lastX: p.x, lastY: p.y, moved: false };
     else drag.current = { kind: 'click-empty', i };
   };
 

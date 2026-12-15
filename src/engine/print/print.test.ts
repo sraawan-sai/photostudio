@@ -5,13 +5,15 @@ import { describe, it, expect } from 'vitest';
 import { deflateSync, inflateSync } from 'node:zlib';
 import {
   createA4Layout, frameRects, framePxBoxes, pageSizeMm, pageSizePx, imageRectInFrame, visibleRect, setImageSizeMm,
-  alignImage, panImage, zoomImage, setMode, effectivePpi, validateLayout, contentRect, PT_PER_MM, layoutGuidesPx, type PrintLayout, type Frame,
+  alignImage, panImage, zoomImage, setMode, effectivePpi, validateLayout, contentRect, PT_PER_MM, layoutGuidesPx, gridOf, withFrameCount, frameName, type PrintLayout, type Frame,
 } from './layout';
 import { buildPdf } from './pdf';
 import { setPngDpi, readPngDpi, crc32 } from './png';
 
 const withImage = (f: Frame, pxW: number, pxH: number): Frame => ({ ...f, image: { imageId: 'x', name: 'x.png', pxW, pxH } });
 const layout = (patch: Partial<PrintLayout> = {}): PrintLayout => ({ ...createA4Layout(), ...patch });
+/** First two entries, asserted present (layouts here have at least two frames). */
+const two = <T,>(a: T[]): [T, T] => { if (a.length < 2) throw new Error('expected two frames'); return [a[0]!, a[1]!]; };
 
 describe('A4 page sizes', () => {
   it('portrait is 210 × 297 mm and landscape 297 × 210 mm', () => {
@@ -33,24 +35,24 @@ describe('A4 page sizes', () => {
 
 describe('two equal halves', () => {
   it('A4 portrait, horizontal sections: each exactly 210 × 148.5 mm, touching edge-to-edge', () => {
-    const [a, b] = frameRects(layout({ split: 'horizontal' }));
+    const [a, b] = two(frameRects(layout({ split: 'horizontal' })));
     expect(a).toEqual({ x: 0, y: 0, w: 210, h: 148.5 });
     expect(b).toEqual({ x: 0, y: 148.5, w: 210, h: 148.5 });
     expect(a.y + a.h).toBe(b.y); // no gap, no overlap
     expect(b.y + b.h).toBe(297);
   });
   it('A4 portrait, vertical halves: each 105 × 297 mm', () => {
-    const [a, b] = frameRects(layout({ split: 'vertical' }));
+    const [a, b] = two(frameRects(layout({ split: 'vertical' })));
     expect(a).toEqual({ x: 0, y: 0, w: 105, h: 297 });
     expect(b).toEqual({ x: 105, y: 0, w: 105, h: 297 });
   });
   it('A4 landscape, vertical halves: each 148.5 × 210 mm', () => {
-    const [a, b] = frameRects(layout({ orientation: 'landscape', split: 'vertical' }));
+    const [a, b] = two(frameRects(layout({ orientation: 'landscape', split: 'vertical' })));
     expect(a).toEqual({ x: 0, y: 0, w: 148.5, h: 210 });
     expect(b).toEqual({ x: 148.5, y: 0, w: 148.5, h: 210 });
   });
   it('A4 landscape, horizontal sections: each 297 × 105 mm', () => {
-    const [a, b] = frameRects(layout({ orientation: 'landscape', split: 'horizontal' }));
+    const [a, b] = two(frameRects(layout({ orientation: 'landscape', split: 'horizontal' })));
     expect(a).toEqual({ x: 0, y: 0, w: 297, h: 105 });
     expect(b).toEqual({ x: 0, y: 105, w: 297, h: 105 });
   });
@@ -60,7 +62,7 @@ describe('custom margins (8.55 mm)', () => {
   const m = { top: 8.55, right: 8.55, bottom: 8.55, left: 8.55 };
   it('portrait horizontal halves are 192.9 × 139.95 mm and still touch', () => {
     const l = layout({ margins: m });
-    const [a, b] = frameRects(l);
+    const [a, b] = two(frameRects(l));
     expect(a.x).toBe(8.55); expect(a.y).toBe(8.55);
     expect(a.w).toBeCloseTo(192.9, 10); expect(a.h).toBeCloseTo(139.95, 10);
     expect(b.h).toBeCloseTo(139.95, 10);
@@ -88,7 +90,7 @@ describe('rasterisation has no gap or overlap', () => {
   for (const c of cases) for (const dpi of dpis) {
     it(`${JSON.stringify(c)} @ ${dpi} dpi`, () => {
       const l = layout(c);
-      const [a, b] = framePxBoxes(l, dpi);
+      const [a, b] = two(framePxBoxes(l, dpi));
       if (l.split === 'horizontal') { expect(a.y1).toBe(b.y0); expect(a.x0).toBe(b.x0); expect(a.x1).toBe(b.x1); }
       else { expect(a.x1).toBe(b.x0); expect(a.y0).toBe(b.y0); expect(a.y1).toBe(b.y1); }
       const page = pageSizePx(l, dpi);
@@ -100,23 +102,23 @@ describe('rasterisation has no gap or overlap', () => {
     });
   }
   it('portrait halves at 300 DPI split at row 1754 of 3508', () => {
-    const [a, b] = framePxBoxes(layout());
+    const [a, b] = two(framePxBoxes(layout()));
     expect(a).toEqual({ x0: 0, y0: 0, x1: 2480, y1: 1754 });
     expect(b).toEqual({ x0: 0, y0: 1754, x1: 2480, y1: 3508 });
   });
 });
 
 describe('fit / fill / crop', () => {
-  const [frameA] = frameRects(layout()); // 210 × 148.5
+  const [frameA] = two(frameRects(layout())); // 210 × 148.5
   it('fit preserves aspect ratio and stays inside the frame', () => {
-    const f = { ...withImage(createA4Layout().frames[0], 1000, 1000), mode: 'fit' as const };
+    const f = { ...withImage(createA4Layout().frames[0]!, 1000, 1000), mode: 'fit' as const };
     const r = imageRectInFrame(f, frameA)!;
     expect(r.w / r.h).toBeCloseTo(1, 12);
     expect(r.h).toBeCloseTo(148.5); expect(r.x).toBeCloseTo((210 - 148.5) / 2);
     expect(visibleRect(r, frameA)).toEqual(r);
   });
   it('fill preserves aspect ratio and covers the frame completely', () => {
-    const f = { ...withImage(createA4Layout().frames[0], 3000, 4000), mode: 'fill' as const };
+    const f = { ...withImage(createA4Layout().frames[0]!, 3000, 4000), mode: 'fill' as const };
     const r = imageRectInFrame(f, frameA)!;
     expect(r.w / r.h).toBeCloseTo(0.75, 12);
     expect(r.w).toBeCloseTo(210);
@@ -124,12 +126,12 @@ describe('fit / fill / crop', () => {
     expect(v.w).toBeCloseTo(210); expect(v.h).toBeCloseTo(148.5);
   });
   it('an image with the frame aspect fills exactly with no crop', () => {
-    const f = { ...withImage(createA4Layout().frames[0], 2480, 1754), mode: 'fill' as const };
+    const f = { ...withImage(createA4Layout().frames[0]!, 2480, 1754), mode: 'fill' as const };
     const r = imageRectInFrame(f, frameA)!;
     expect(r.x).toBeCloseTo(0, 1); expect(r.w).toBeCloseTo(210, 1);
   });
   it('exact width/height in mm keeps aspect and centre', () => {
-    const base = { ...withImage(createA4Layout().frames[0], 2000, 1000), mode: 'fit' as const };
+    const base = { ...withImage(createA4Layout().frames[0]!, 2000, 1000), mode: 'fit' as const };
     const before = imageRectInFrame(base, frameA)!;
     const f = setImageSizeMm(base, frameA, 'w', 100);
     const r = imageRectInFrame(f, frameA)!;
@@ -140,7 +142,7 @@ describe('fit / fill / crop', () => {
     expect(imageRectInFrame(g, frameA)!.w).toBeCloseTo(160, 10);
   });
   it('align left/right/top/bottom/center in crop mode', () => {
-    let f = setImageSizeMm({ ...withImage(createA4Layout().frames[0], 1000, 500), mode: 'fit' as const }, frameA, 'w', 100);
+    let f = setImageSizeMm({ ...withImage(createA4Layout().frames[0]!, 1000, 500), mode: 'fit' as const }, frameA, 'w', 100);
     f = alignImage(f, frameA, 'right', 'bottom');
     let r = imageRectInFrame(f, frameA)!;
     expect(r.x + r.w).toBeCloseTo(210, 10); expect(r.y + r.h).toBeCloseTo(148.5, 10);
@@ -149,7 +151,7 @@ describe('fit / fill / crop', () => {
     expect(r.x).toBeCloseTo(55, 10); expect(r.y).toBeCloseTo((148.5 - 50) / 2, 10);
   });
   it('pan and zoom switch to crop and keep aspect', () => {
-    const f0 = { ...withImage(createA4Layout().frames[0], 1600, 900), mode: 'fill' as const };
+    const f0 = { ...withImage(createA4Layout().frames[0]!, 1600, 900), mode: 'fill' as const };
     const f1 = panImage(f0, frameA, 5, -3);
     const r0 = imageRectInFrame(f0, frameA)!, r1 = imageRectInFrame(f1, frameA)!;
     expect(r1.x - r0.x).toBeCloseTo(5); expect(r1.y - r0.y).toBeCloseTo(-3);
@@ -159,7 +161,7 @@ describe('fit / fill / crop', () => {
     expect(setMode(f2, frameA, 'fit').crop).toBeNull();
   });
   it('reports effective print resolution', () => {
-    const f = { ...withImage(createA4Layout().frames[0], 2480, 1754), mode: 'fill' as const };
+    const f = { ...withImage(createA4Layout().frames[0]!, 2480, 1754), mode: 'fill' as const };
     expect(effectivePpi(f, frameA)!).toBeCloseTo(300, 0);
   });
 });
@@ -168,8 +170,8 @@ describe('PDF export', () => {
   const deflate = async (d: Uint8Array) => new Uint8Array(deflateSync(d));
   it('writes an A4 page with images at exact point positions', async () => {
     const l = layout();
-    const [a, b] = frameRects(l);
-    const [pa, pb] = framePxBoxes(l, 10); // tiny rasters keep the test fast
+    const [a, b] = two(frameRects(l));
+    const [pa, pb] = two(framePxBoxes(l, 10)); // tiny rasters keep the test fast
     const img = (box: typeof pa, v: number) => ({ width: box.x1 - box.x0, height: box.y1 - box.y0, channels: 3 as const, pixels: new Uint8Array((box.x1 - box.x0) * (box.y1 - box.y0) * 3).fill(v) });
     const pdf = await buildPdf([{ widthMm: 210, heightMm: 297, images: [{ rectMm: a, ...img(pa, 10) }, { rectMm: b, ...img(pb, 200) }] }], deflate);
     const text = new TextDecoder('latin1').decode(pdf);
@@ -218,12 +220,82 @@ describe('layout guides for layered export', () => {
   it('adds content-edge guides for margins and both split edges for a gap', () => {
     const m = 8.55;
     const g = layoutGuidesPx(layout({ margins: { top: m, right: m, bottom: m, left: m }, gap: 5 }));
-    const [a, b] = framePxBoxes(layout({ margins: { top: m, right: m, bottom: m, left: m }, gap: 5 }));
+    const [a, b] = two(framePxBoxes(layout({ margins: { top: m, right: m, bottom: m, left: m }, gap: 5 })));
     expect(g).toEqual([
       { orientation: 'h', position: a.y0 }, { orientation: 'h', position: a.y1 },
       { orientation: 'h', position: b.y0 }, { orientation: 'h', position: b.y1 },
       { orientation: 'v', position: a.x0 }, { orientation: 'v', position: a.x1 },
     ]);
     expect(a.y0).toBe(101); // 8.55 mm at 300 DPI
+  });
+});
+
+
+describe('Print layout grid (more than two images per page)', () => {
+  const grid = (count: PrintLayout['count'], patch: Partial<PrintLayout> = {}) => withFrameCount({ ...createA4Layout(), ...patch, count });
+
+  it('6 images on portrait A4 are 2 columns × 3 rows of 105 × 99 mm, landscape is 3 × 2', () => {
+    const l = grid(6);
+    expect(gridOf(l)).toEqual({ cols: 2, rows: 3 });
+    expect(l.frames).toHaveLength(6);
+    const r = frameRects(l);
+    expect(r).toHaveLength(6);
+    for (const f of r) { expect(f.w).toBeCloseTo(105, 9); expect(f.h).toBeCloseTo(99, 9); }
+    expect(r[1]).toMatchObject({ x: 105, y: 0 });
+    expect(r[5]!.x + r[5]!.w).toBe(210);
+    expect(r[5]!.y + r[5]!.h).toBe(297);
+    expect(gridOf(grid(6, { orientation: 'landscape' }))).toEqual({ cols: 3, rows: 2 });
+    expect(frameName(l, 3)).toBe('Row 2, Col 2');
+  });
+
+  it('every count tiles the page edge-to-edge in pixels: no gap, no overlap, nothing past the page', () => {
+    for (const count of [4, 6, 8, 9] as const) for (const orientation of ['portrait', 'landscape'] as const) {
+      const l = grid(count, { orientation });
+      const { cols, rows } = gridOf(l), pg = pageSizePx(l), b = framePxBoxes(l);
+      expect(cols * rows).toBe(count);
+      let area = 0;
+      for (let i = 0; i < b.length; i++) {
+        const box = b[i]!;
+        area += (box.x1 - box.x0) * (box.y1 - box.y0);
+        if (i % cols < cols - 1) expect(box.x1).toBe(b[i + 1]!.x0); // shares its right edge
+        if (i + cols < b.length) expect(box.y1).toBe(b[i + cols]!.y0); // shares its bottom edge
+      }
+      expect(area).toBe(pg.w * pg.h);
+    }
+  });
+
+  it('gaps and margins are applied between and around every cell', () => {
+    const l = grid(6, { gap: 5, margins: { top: 10, right: 10, bottom: 10, left: 10 } });
+    const r = frameRects(l);
+    expect(r[0]).toMatchObject({ x: 10, y: 10 });
+    expect(r[1]!.x - (r[0]!.x + r[0]!.w)).toBeCloseTo(5, 9);
+    expect(r[2]!.y - (r[0]!.y + r[0]!.h)).toBeCloseTo(5, 9);
+    expect(r[5]!.x + r[5]!.w).toBeCloseTo(200, 9);
+    expect(r[5]!.y + r[5]!.h).toBeCloseTo(287, 9);
+    expect(validateLayout(l)).toEqual([]);
+    expect(validateLayout(grid(9, { gap: 120 }))).toContain('Gap is larger than the printable area.');
+  });
+
+  it('guides mark the cell edges: 6 on portrait A4 at 300 DPI', () => {
+    expect(layoutGuidesPx(grid(6))).toEqual([
+      { orientation: 'h', position: 1169 }, { orientation: 'h', position: 2339 }, { orientation: 'v', position: 1240 },
+    ]);
+  });
+
+  it('changing the count keeps images already placed and adds empty frames', () => {
+    const two = createA4Layout();
+    two.frames[0] = withImage(two.frames[0]!, 100, 100);
+    const six = withFrameCount({ ...two, count: 6 });
+    expect(six.frames.map((f) => !!f.image)).toEqual([true, false, false, false, false, false]);
+    expect(new Set(six.frames.map((f) => f.id)).size).toBe(6);
+    expect(withFrameCount({ ...six, count: 2 }).frames).toHaveLength(2);
+  });
+
+  it('a stored layout from before grids (no count) still loads as two images', () => {
+    const old = { ...createA4Layout('portrait', 'vertical') } as Partial<PrintLayout>;
+    delete old.count;
+    const l = withFrameCount(old as PrintLayout);
+    expect(l.count).toBe(2);
+    expect(gridOf(l)).toEqual({ cols: 2, rows: 1 });
   });
 });

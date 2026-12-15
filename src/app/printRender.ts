@@ -2,7 +2,7 @@
  * Rasteriser shared by the page view, print preview and exports, so what you see is what prints.
  */
 import {
-  frameRects, framePxBoxes, imageRectInFrame, pageSizeMm, pageSizePx, buildPdf, streamDeflate, setPngDpi, layoutGuidesPx,
+  frameRects, framePxBoxes, imageRectInFrame, pageSizeMm, pageSizePx, buildPdf, streamDeflate, setPngDpi, layoutGuidesPx, frameName,
   PSDocument, type PrintLayout, type RectMm,
 } from '@engine/index';
 import { getPrintBitmap } from './printImages';
@@ -10,7 +10,7 @@ import { getPrintBitmap } from './printImages';
 type Ctx = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
 
 /**
- * Draw both frames' images. `pxPerMm` scales mm to device pixels; `ox/oy` offset the page origin.
+ * Draw every frame's image. `pxPerMm` scales mm to device pixels; `ox/oy` offset the page origin.
  * When `pixelBoxes` is given, clipping uses the integer edge-rounded boxes (export path).
  */
 export function drawFrames(ctx: Ctx, l: PrintLayout, pxPerMm: number, ox = 0, oy = 0, pixelBoxes = false) {
@@ -50,40 +50,36 @@ export function renderPage(l: PrintLayout, dpi = l.dpi): HTMLCanvasElement {
   return c;
 }
 
-/** Raster of one frame exactly covering its integer pixel box. */
-function renderFrameRaster(l: PrintLayout, i: 0 | 1, dpi: number) {
-  const box = framePxBoxes(l, dpi)[i];
+/** The layout with only frame `i`'s image left in it. */
+const onlyFrame = (l: PrintLayout, i: number): PrintLayout => ({ ...l, frames: l.frames.map((f, j) => (j === i ? f : { ...f, image: null })) });
+
+/** Raster of one frame exactly covering its integer pixel box (white paper behind, unless `transparent`). */
+function renderFrameRaster(l: PrintLayout, i: number, dpi: number, transparent = false) {
+  const box = framePxBoxes(l, dpi)[i]!;
   const w = box.x1 - box.x0, h = box.y1 - box.y0;
   const c = makeCanvas(w, h);
   const ctx = c.getContext('2d', { willReadFrequently: true })!;
-  ctx.fillStyle = '#ffffff';
-  ctx.fillRect(0, 0, w, h);
-  drawFrames(ctx, { ...l, frames: l.frames.map((f, j) => (j === i ? f : { ...f, image: null })) as PrintLayout['frames'] }, dpi / 25.4, -box.x0, -box.y0, true);
-  return { width: w, height: h, data: ctx.getImageData(0, 0, w, h).data };
+  if (!transparent) { ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, w, h); }
+  drawFrames(ctx, onlyFrame(l, i), dpi / 25.4, -box.x0, -box.y0, true);
+  return { box, width: w, height: h, data: ctx.getImageData(0, 0, w, h).data };
 }
 
 export async function exportPdfBytes(l: PrintLayout, title: string): Promise<Uint8Array> {
   const pg = pageSizeMm(l);
   const rects = frameRects(l);
   const images: { rectMm: RectMm; width: number; height: number; pixels: Uint8ClampedArray; channels: 4 }[] = [];
-  ([0, 1] as const).forEach((i) => {
-    if (!l.frames[i].image) return;
+  l.frames.forEach((frame, i) => {
+    if (!frame.image) return;
     const r = renderFrameRaster(l, i, l.dpi);
-    images.push({ rectMm: rects[i], width: r.width, height: r.height, pixels: r.data, channels: 4 });
+    images.push({ rectMm: rects[i]!, width: r.width, height: r.height, pixels: r.data, channels: 4 });
   });
   return buildPdf([{ widthMm: pg.w, heightMm: pg.h, images }], streamDeflate, { title });
 }
 
-/** Layer names for the two frames, in the layout's own terms. */
-function frameLabel(l: PrintLayout, i: 0 | 1): string {
-  const pos = l.split === 'horizontal' ? (i === 0 ? 'Top' : 'Bottom') : (i === 0 ? 'Left' : 'Right');
-  return `Image ${i + 1} · ${pos}`;
-}
-
 /**
- * The page as a layered document: a white "Paper" layer and one page-sized layer
- * per placed image (cropped to its frame, transparent elsewhere), plus guides at
- * the margins and the split. Uses the same rasteriser as PDF/PNG export.
+ * The page as a layered document: a white "Paper" layer and one layer per placed
+ * image, the size of its frame (transparent where the image doesn't cover it), plus
+ * guides at the margins and frame edges. Uses the same rasteriser as PDF/PNG export.
  */
 export function buildPrintDocument(l: PrintLayout, dpi = l.dpi): PSDocument {
   const { w, h } = pageSizePx(l, dpi);
@@ -92,22 +88,18 @@ export function buildPrintDocument(l: PrintLayout, dpi = l.dpi): PSDocument {
     colorMode: 'RGB', bitDepth: 8, background: 'white',
   });
   doc.layers[0]!.name = 'Paper';
-  ([0, 1] as const).forEach((i) => {
-    const frame = l.frames[i];
+  l.frames.forEach((frame, i) => {
     if (!frame.image) return;
-    const c = makeCanvas(w, h);
-    const ctx = c.getContext('2d', { willReadFrequently: true })!;
-    const only = { ...l, frames: l.frames.map((f, j) => (j === i ? f : { ...f, image: null })) as PrintLayout['frames'] };
-    drawFrames(ctx, only, dpi / 25.4, 0, 0, true);
-    const layer = doc.createRasterLayer(`${frameLabel(l, i)} – ${frame.image.name}`);
-    layer.pixels.set(ctx.getImageData(0, 0, w, h).data);
+    const r = renderFrameRaster(l, i, dpi, true);
+    if (r.width < 1 || r.height < 1) return;
+    const layer = doc.createRasterLayer(`Image ${i + 1} · ${frameName(l, i)} – ${frame.image.name}`, { x: r.box.x0, y: r.box.y0, width: r.width, height: r.height });
+    layer.pixels.set(r.data);
     doc.layers.push(layer);
   });
   doc.guides = layoutGuidesPx(l, dpi).map((g, k) => ({ id: `print-guide-${k + 1}`, ...g }));
   doc.activeLayerId = doc.layers[doc.layers.length - 1]!.id;
   return doc;
 }
-
 export async function exportPrintPsdBytes(l: PrintLayout, dpi = l.dpi): Promise<Uint8Array> {
   const psd = await import('@engine/psd/psd');
   return psd.exportPsdBytes(buildPrintDocument(l, dpi));

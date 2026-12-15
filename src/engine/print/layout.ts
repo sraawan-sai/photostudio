@@ -44,30 +44,68 @@ export interface Frame {
   crop: RectMm | null;
 }
 
+/** Images per page. 2 splits the page in halves; the others are an even grid. */
+export const FRAME_COUNTS = [2, 4, 6, 8, 9] as const;
+export type FrameCount = (typeof FRAME_COUNTS)[number];
+
 export interface PrintLayout {
   paper: PaperName;
   orientation: Orientation;
+  /** how 2 images are split (only used when count is 2) */
   split: SplitDirection;
-  /** share of the content area taken by the first frame (0.5 = exact 50/50) */
+  /** share of the content area taken by the first frame (0.5 = exact 50/50; only used when count is 2) */
   ratio: number;
-  /** gap between the two frames in mm (default 0 = touching) */
+  /** images per page */
+  count: FrameCount;
+  /** gap between neighbouring frames in mm (default 0 = touching) */
   gap: number;
   margins: Margins;
   dpi: number;
-  frames: [Frame, Frame];
+  /** one per cell, row by row from the top-left; length === count */
+  frames: Frame[];
 }
 
 export function defaultFrame(id: string): Frame {
   return { id, image: null, mode: 'fill', hAlign: 'center', vAlign: 'middle', crop: null };
 }
 
-export function createA4Layout(orientation: Orientation = 'portrait', split: SplitDirection = 'horizontal'): PrintLayout {
-  return {
-    paper: 'A4', orientation, split, ratio: 0.5, gap: 0,
+export function createA4Layout(orientation: Orientation = 'portrait', split: SplitDirection = 'horizontal', count: FrameCount = 2): PrintLayout {
+  return withFrameCount({
+    paper: 'A4', orientation, split, ratio: 0.5, count, gap: 0,
     margins: { top: 0, right: 0, bottom: 0, left: 0 },
     dpi: 300,
-    frames: [defaultFrame('frame-1'), defaultFrame('frame-2')],
-  };
+    frames: [],
+  });
+}
+
+const isCount = (n: unknown): n is FrameCount => (FRAME_COUNTS as readonly unknown[]).includes(n);
+
+/** Columns × rows for the layout. Portrait pages get more rows than columns, landscape the reverse. */
+export function gridOf(l: Pick<PrintLayout, 'count' | 'split' | 'orientation'>): { cols: number; rows: number } {
+  const n = isCount(l.count) ? l.count : 2;
+  if (n === 2) return l.split === 'horizontal' ? { cols: 1, rows: 2 } : { cols: 2, rows: 1 };
+  const [a, b] = n === 4 ? [2, 2] : n === 6 ? [2, 3] : n === 8 ? [2, 4] : [3, 3];
+  return l.orientation === 'portrait' ? { cols: a, rows: b } : { cols: b, rows: a };
+}
+
+/** The layout with exactly `count` frames: images in the first cells are kept, new cells are empty. */
+export function withFrameCount<T extends PrintLayout>(l: T): T {
+  const count = isCount(l.count) ? l.count : 2;
+  const frames = Array.from({ length: count }, (_, i) => l.frames?.[i] ?? defaultFrame(`frame-${i + 1}`));
+  return { ...l, count, frames };
+}
+
+/** Where frame `i` sits: its row and column (0-based). */
+export function cellOf(l: PrintLayout, i: number): { row: number; col: number } {
+  const { cols } = gridOf(l);
+  return { row: Math.floor(i / cols), col: i % cols };
+}
+
+/** Human name for frame `i`: Top/Bottom or Left/Right for two images, "Row 2, Col 1" otherwise. */
+export function frameName(l: PrintLayout, i: number): string {
+  if (l.count === 2) return l.split === 'horizontal' ? (i === 0 ? 'Top' : 'Bottom') : (i === 0 ? 'Left' : 'Right');
+  const { row, col } = cellOf(l, i);
+  return `Row ${row + 1}, Col ${col + 1}`;
 }
 
 export function pageSizeMm(l: Pick<PrintLayout, 'paper' | 'orientation'>): { w: number; h: number } {
@@ -87,70 +125,81 @@ export function validateLayout(l: PrintLayout): string[] {
   const m = l.margins;
   if ([m.top, m.right, m.bottom, m.left, l.gap].some((v) => !Number.isFinite(v) || v < 0)) errs.push('Margins and gap must be zero or positive.');
   if (c.w <= 0 || c.h <= 0) errs.push('Margins leave no printable area.');
-  const along = l.split === 'horizontal' ? c.h : c.w;
-  if (along - l.gap <= 0) errs.push('Gap is larger than the printable area.');
-  if (!(l.ratio > 0 && l.ratio < 1)) errs.push('Split ratio must be between 0 and 1.');
+  const g = gridOf(l);
+  if (c.w - l.gap * (g.cols - 1) <= 0 || c.h - l.gap * (g.rows - 1) <= 0) errs.push('Gap is larger than the printable area.');
+  if (l.count === 2 && !(l.ratio > 0 && l.ratio < 1)) errs.push('Split ratio must be between 0 and 1.');
   if (!(l.dpi >= 72 && l.dpi <= 1200)) errs.push('Resolution must be between 72 and 1200 DPI.');
   return errs;
 }
 
-/** Frame boundaries along the split axis, in mm: [start1, end1, start2, end2]. */
-function splitEdges(l: PrintLayout): { c: RectMm; e: [number, number, number, number] } {
-  const c = contentRect(l);
-  const start = l.split === 'horizontal' ? c.y : c.x;
-  const len = l.split === 'horizontal' ? c.h : c.w;
-  const end1 = start + (len - l.gap) * l.ratio;
-  const start2 = end1 + l.gap;
-  return { c, e: [start, end1, start2, start + len] };
+/** Start/end of each cell along one axis (mm). Two cells use `ratio`; more are equal. */
+function axisEdges(start: number, len: number, n: number, gap: number, ratio: number): [number, number][] {
+  const usable = len - gap * (n - 1);
+  const out: [number, number][] = [];
+  let pos = start;
+  for (let k = 0; k < n; k++) {
+    // the last cell ends exactly at the content edge, so rounding never leaves a sliver
+    const size = n === 2 ? (k === 0 ? usable * ratio : usable * (1 - ratio)) : usable / n;
+    const end = k === n - 1 ? start + len : pos + size;
+    out.push([pos, end]);
+    pos = end + gap;
+  }
+  return out;
 }
 
-/** The two frame rectangles in page mm. With gap 0, frame 1 ends exactly where frame 2 starts. */
-export function frameRects(l: PrintLayout): [RectMm, RectMm] {
-  const { c, e } = splitEdges(l);
-  if (l.split === 'horizontal') {
-    return [{ x: c.x, y: e[0], w: c.w, h: e[1] - e[0] }, { x: c.x, y: e[2], w: c.w, h: e[3] - e[2] }];
+function cellEdges(l: PrintLayout) {
+  const c = contentRect(l), g = gridOf(l);
+  const ratio = l.count === 2 ? l.ratio : 0.5;
+  return {
+    c, g,
+    xs: axisEdges(c.x, c.w, g.cols, l.gap, g.cols === 2 && g.rows === 1 ? ratio : 0.5),
+    ys: axisEdges(c.y, c.h, g.rows, l.gap, g.rows === 2 && g.cols === 1 ? ratio : 0.5),
+  };
+}
+
+/** Frame rectangles in page mm, row by row. With gap 0, neighbours share their edge exactly. */
+export function frameRects(l: PrintLayout): RectMm[] {
+  const { g, xs, ys } = cellEdges(l);
+  const out: RectMm[] = [];
+  for (let r = 0; r < g.rows; r++) for (let k = 0; k < g.cols; k++) {
+    out.push({ x: xs[k]![0], y: ys[r]![0], w: xs[k]![1] - xs[k]![0], h: ys[r]![1] - ys[r]![0] });
   }
-  return [{ x: e[0], y: c.y, w: e[1] - e[0], h: c.h }, { x: e[2], y: c.y, w: e[3] - e[2], h: c.h }];
+  return out;
 }
 
 /**
- * Integer device-pixel boxes for both frames, rounded per edge from the *same* mm edge
+ * Integer device-pixel boxes for every frame, rounded per edge from the *same* mm edge
  * values, so a shared edge lands on the same pixel boundary (no gap, no overlap).
  */
-export function framePxBoxes(l: PrintLayout, dpi = l.dpi): [PxBox, PxBox] {
-  const { c, e } = splitEdges(l);
+export function framePxBoxes(l: PrintLayout, dpi = l.dpi): PxBox[] {
+  const { g, xs, ys } = cellEdges(l);
   const px = (mm: number) => Math.round(mmToPx(mm, dpi));
-  const a0 = px(e[0]), a1 = px(e[1]), b0 = px(e[2]), b1 = px(e[3]);
-  if (l.split === 'horizontal') {
-    const x0 = px(c.x), x1 = px(c.x + c.w);
-    return [{ x0, x1, y0: a0, y1: a1 }, { x0, x1, y0: b0, y1: b1 }];
+  const out: PxBox[] = [];
+  for (let r = 0; r < g.rows; r++) for (let k = 0; k < g.cols; k++) {
+    out.push({ x0: px(xs[k]![0]), x1: px(xs[k]![1]), y0: px(ys[r]![0]), y1: px(ys[r]![1]) });
   }
-  const y0 = px(c.y), y1 = px(c.y + c.h);
-  return [{ x0: a0, x1: a1, y0, y1 }, { x0: b0, x1: b1, y0, y1 }];
+  return out;
 }
 
 export interface PxBox { x0: number; y0: number; x1: number; y1: number }
 
 /**
- * Guides (in device pixels) for exporting a layout to a layered format: the
- * content-area edges when there are margins, and both edges of the split
- * (one line when the gap is 0). Same edge rounding as the frame pixel boxes.
+ * Guides (in device pixels) for exporting a layout to a layered format: every cell
+ * edge that is not the page edge (content edges with margins, and both sides of each
+ * gap; one line per shared edge when the gap is 0). Same rounding as the pixel boxes.
  */
 export function layoutGuidesPx(l: PrintLayout, dpi = l.dpi): { orientation: 'h' | 'v'; position: number }[] {
-  const [a, b] = framePxBoxes(l, dpi);
   const pg = pageSizePx(l, dpi);
   const h = new Set<number>(), v = new Set<number>();
-  // content edges (only where they are not the page edge)
-  for (const y of [a.y0, l.split === 'horizontal' ? b.y1 : a.y1]) if (y > 0 && y < pg.h) h.add(y);
-  for (const x of [a.x0, l.split === 'vertical' ? b.x1 : a.x1]) if (x > 0 && x < pg.w) v.add(x);
-  // split edges
-  if (l.split === 'horizontal') { h.add(a.y1); h.add(b.y0); } else { v.add(a.x1); v.add(b.x0); }
+  for (const b of framePxBoxes(l, dpi)) {
+    for (const y of [b.y0, b.y1]) if (y > 0 && y < pg.h) h.add(y);
+    for (const x of [b.x0, b.x1]) if (x > 0 && x < pg.w) v.add(x);
+  }
   return [
     ...[...h].sort((p, q) => p - q).map((position) => ({ orientation: 'h' as const, position })),
     ...[...v].sort((p, q) => p - q).map((position) => ({ orientation: 'v' as const, position })),
   ];
 }
-
 const hf = (a: HAlign) => (a === 'left' ? 0 : a === 'center' ? 0.5 : 1);
 const vf = (a: VAlign) => (a === 'top' ? 0 : a === 'middle' ? 0.5 : 1);
 

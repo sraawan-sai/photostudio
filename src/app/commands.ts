@@ -48,9 +48,16 @@ export async function openImages(asLayers = false): Promise<void> {
 }
 
 /** Open (or place) files from any source: the Open dialog, a drop, or the OS (double-click / Open with). */
+/** PSD files start with the signature "8BPS", whatever they are called. */
+async function isPsd(f: PickedFile): Promise<boolean> {
+  if (/\.psd$/i.test(f.name)) return true;
+  const head = new Uint8Array(await f.blob.slice(0, 4).arrayBuffer());
+  return head[0] === 0x38 && head[1] === 0x42 && head[2] === 0x50 && head[3] === 0x53;
+}
+
 export async function openFiles(files: PickedFile[], asLayers = false): Promise<void> {
   for (const f of files) {
-    if (/\.psd$/i.test(f.name)) { await openPsd(f, asLayers); continue; }
+    if (await isPsd(f)) { await openPsd(f, asLayers); continue; }
     try {
       const img = await decodeImage(f.blob);
       if (asLayers && activeDocument()) {
@@ -155,7 +162,7 @@ export const COMMANDS: Command[] = [
   // File
   { id: 'file.new', label: 'New…', menu: 'File', key: 'Mod+N', run: () => useDialogs.getState().show('new') },
   { id: 'file.open', label: 'Open…', menu: 'File', key: 'Mod+O', run: () => openImages(false) },
-  { id: 'file.newPrintLayout', label: 'New A4 Print Layout…', menu: 'File', key: 'Mod+Alt+P', run: () => { usePrint.getState().patchLayout({ ...createA4Layout(), frames: usePrint.getState().layout.frames }); usePrint.getState().setMode('print'); } },
+  { id: 'file.newPrintLayout', label: 'New A4 Print Layout…', menu: 'File', key: 'Mod+Alt+P', run: () => { usePrint.getState().patchLayout({ ...createA4Layout(), count: usePrint.getState().layout.count, frames: usePrint.getState().layout.frames }); usePrint.getState().setMode('print'); } },
   { id: 'file.place', label: 'Place Embedded…', menu: 'File', sep: true, needsDoc: true, run: () => openImages(true) },
   { id: 'file.close', label: 'Close', menu: 'File', key: 'Mod+W', sep: true, needsDoc: true, run: () => { const id = useDocuments.getState().activeId; if (id) useDocuments.getState().closeDocument(id); } },
   { id: 'file.closeAll', label: 'Close All', menu: 'File', key: 'Mod+Alt+W', run: () => useDocuments.getState().docs.forEach((d) => useDocuments.getState().closeDocument(d.id)) },
