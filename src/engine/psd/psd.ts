@@ -45,12 +45,12 @@ export function psdExportIssues(doc: PSDocument): PsdIssue[] {
 export function buildPsd(doc: PSDocument): Psd {
   const children: PsdLayer[] = doc.layers.map((l) => ({
     name: l.name,
-    top: 0, left: 0, right: doc.width, bottom: doc.height,
+    top: l.y, left: l.x, right: l.x + l.width, bottom: l.y + l.height,
     opacity: l.opacity,
     hidden: !l.visible,
     blendMode: BLEND[l.blendMode],
     ...(l.locked ? { protected: { all: true } } : {}),
-    imageData: { data: new Uint8ClampedArray(l.pixels), width: doc.width, height: doc.height },
+    imageData: { data: new Uint8ClampedArray(l.pixels), width: l.width, height: l.height },
   }));
 
   return {

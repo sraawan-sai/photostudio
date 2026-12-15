@@ -140,21 +140,12 @@ export function clearGuides(doc: PSDocument): void {
   });
 }
 
-/** Put decoded image pixels into a new layer (used by Open/Place). */
+/** Put decoded image pixels into a new layer the size of the image, centred on the canvas (used by Open/Place). */
 export function placeImagePixels(doc: PSDocument, name: string, rgba: Uint8ClampedArray, w: number, h: number): Layer {
-  const layer = doc.createRasterLayer(name);
-  const ox = Math.floor((doc.width - w) / 2), oy = Math.floor((doc.height - h) / 2);
-  for (let y = 0; y < h; y++) {
-    const dy = y + oy;
-    if (dy < 0 || dy >= doc.height) continue;
-    for (let x = 0; x < w; x++) {
-      const dx = x + ox;
-      if (dx < 0 || dx >= doc.width) continue;
-      const si = (y * w + x) * 4, di = (dy * doc.width + dx) * 4;
-      layer.pixels[di] = rgba[si]!; layer.pixels[di + 1] = rgba[si + 1]!;
-      layer.pixels[di + 2] = rgba[si + 2]!; layer.pixels[di + 3] = rgba[si + 3]!;
-    }
-  }
+  const layer = doc.createRasterLayer(name, {
+    x: Math.floor((doc.width - w) / 2), y: Math.floor((doc.height - h) / 2), width: w, height: h,
+  });
+  layer.pixels.set(rgba.subarray(0, w * h * 4));
   const prevActive = doc.activeLayerId;
   doc.history.push({
     label: 'Place',
@@ -163,4 +154,28 @@ export function placeImagePixels(doc: PSDocument, name: string, rgba: Uint8Clamp
     undo: () => { doc.layers.splice(doc.layers.indexOf(layer), 1); doc.activeLayerId = prevActive; doc.touch('layers', true); },
   });
   return layer;
+}
+
+/** Move a layer by whole pixels. Nothing is resampled, and pixels pushed past the canvas edge are kept. */
+export function translateLayer(doc: PSDocument, id: string, dx: number, dy: number, label = 'Move'): void {
+  const layer = doc.getLayer(id);
+  dx = Math.round(dx); dy = Math.round(dy);
+  if (!layer || (dx === 0 && dy === 0)) return;
+  const x0 = layer.x, y0 = layer.y;
+  const set = (x: number, y: number) => { layer.x = x; layer.y = y; layer.revision += 1; doc.touch('layers', true); };
+  doc.history.push({ label, do: () => set(x0 + dx, y0 + dy), undo: () => set(x0, y0) });
+}
+
+export interface LayerPixels { x: number; y: number; width: number; height: number; pixels: Uint8ClampedArray }
+
+/** Replace a layer's pixel buffer and bounds in one undoable step (Free Transform and other resampling edits). */
+export function setLayerPixels(doc: PSDocument, id: string, next: LayerPixels, label: string): void {
+  const layer = doc.getLayer(id);
+  if (!layer) return;
+  const prev: LayerPixels = { x: layer.x, y: layer.y, width: layer.width, height: layer.height, pixels: layer.pixels };
+  const apply = (p: LayerPixels) => {
+    layer.x = p.x; layer.y = p.y; layer.width = p.width; layer.height = p.height; layer.pixels = p.pixels;
+    doc.invalidate(layer.id);
+  };
+  doc.history.push({ label, bytes: prev.pixels.byteLength + next.pixels.byteLength, do: () => apply(next), undo: () => apply(prev) });
 }

@@ -7,6 +7,8 @@ export * from './view/Viewport';
 export * from './view/units';
 export * from './view/snap';
 export * from './tools/registry';
+export * as xform from './transform/transform';
+export type { TransformState } from './transform/transform';
 export * from './shortcuts/keymap';
 export * from './color/color';
 export * from './render/CanvasRenderer';

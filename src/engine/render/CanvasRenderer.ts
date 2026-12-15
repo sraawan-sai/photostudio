@@ -20,6 +20,8 @@ export interface RenderOptions {
   colors: { pasteboard: string; grid: string; guide: string; border: string };
   /** guide id currently being dragged (drawn highlighted) */
   activeGuideId?: string | null;
+  /** Free Transform preview: draw this layer's `clip` rectangle through `matrix` (document → document). */
+  transform?: { layerId: string; matrix: [number, number, number, number, number, number]; clip: { x: number; y: number; width: number; height: number } } | null;
 }
 
 type AnyCanvas = HTMLCanvasElement | OffscreenCanvas;
@@ -39,13 +41,13 @@ export class CanvasRenderer {
 
   private layerCanvas(doc: PSDocument, layer: Layer): AnyCanvas {
     let entry = this.cache.get(layer.id);
-    if (!entry) {
-      entry = { canvas: makeCanvas(doc.width, doc.height), revision: -1 };
+    if (!entry || entry.canvas.width !== layer.width || entry.canvas.height !== layer.height) {
+      entry = { canvas: makeCanvas(layer.width, layer.height), revision: -1 };
       this.cache.set(layer.id, entry);
     }
     if (entry.revision !== layer.revision) {
       const ctx = entry.canvas.getContext('2d') as CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
-      ctx.putImageData(new ImageData(layer.pixels as unknown as Uint8ClampedArray<ArrayBuffer>, doc.width, doc.height), 0, 0);
+      ctx.putImageData(new ImageData(layer.pixels as unknown as Uint8ClampedArray<ArrayBuffer>, layer.width, layer.height), 0, 0);
       entry.revision = layer.revision;
     }
     return entry.canvas;
@@ -100,12 +102,26 @@ export class CanvasRenderer {
 
     ctx.imageSmoothingEnabled = vp.zoom < 1;
     ctx.imageSmoothingQuality = 'high';
+    // layers are clipped to the canvas; content past the edge is kept but not shown
+    ctx.save();
+    ctx.beginPath(); ctx.rect(0, 0, doc.width, doc.height); ctx.clip();
     for (const layer of doc.layers) {
       if (!layer.visible || layer.opacity <= 0) continue;
       ctx.globalAlpha = layer.opacity;
       ctx.globalCompositeOperation = 'source-over'; // full blend modes: Phase 6 (GPU compositor)
-      ctx.drawImage(this.layerCanvas(doc, layer) as CanvasImageSource, 0, 0);
+      const t = opt.transform?.layerId === layer.id ? opt.transform : null;
+      if (t) {
+        ctx.save();
+        ctx.transform(...t.matrix);
+        ctx.beginPath(); ctx.rect(t.clip.x, t.clip.y, t.clip.width, t.clip.height); ctx.clip();
+        ctx.imageSmoothingEnabled = true;
+        ctx.drawImage(this.layerCanvas(doc, layer) as CanvasImageSource, layer.x, layer.y);
+        ctx.restore();
+      } else {
+        ctx.drawImage(this.layerCanvas(doc, layer) as CanvasImageSource, layer.x, layer.y);
+      }
     }
+    ctx.restore();
     ctx.globalAlpha = 1;
 
     const px = 1 / vp.zoom; // one screen pixel in document units

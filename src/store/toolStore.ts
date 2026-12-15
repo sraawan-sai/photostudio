@@ -23,6 +23,8 @@ interface ToolState {
   gradientId: string;
   shape: { fill: string; stroke: string; strokeWidth: number; radius: number; sides: number };
   tolerance: number;
+  /** Move tool: click picks the topmost layer with pixels under the cursor */
+  moveAutoSelect: boolean;
   setTool(id: ToolId): void;
   cycleByKey(key: string, shift: boolean): void;
   setForeground(c: RGB): void;
@@ -30,7 +32,7 @@ interface ToolState {
   swapColors(): void;
   resetColors(): void;
   patch<K extends 'brush' | 'type' | 'marquee' | 'shape'>(k: K, v: Partial<ToolState[K]>): void;
-  set(v: Partial<Pick<ToolState, 'zoomScrubby' | 'eyedropperSample' | 'gradientId' | 'tolerance'>>): void;
+  set(v: Partial<Pick<ToolState, 'zoomScrubby' | 'eyedropperSample' | 'gradientId' | 'tolerance' | 'moveAutoSelect'>>): void;
 }
 
 export const useTools = create<ToolState>((set, get) => ({
@@ -50,6 +52,7 @@ export const useTools = create<ToolState>((set, get) => ({
   gradientId: 'fg-bg',
   shape: { fill: '#3a7bd5', stroke: 'none', strokeWidth: 1, radius: 0, sides: 5 },
   tolerance: 32,
+  moveAutoSelect: false,
   setTool(id) {
     const def = getTool(id);
     set((s) => ({ active: id, groupSelection: { ...s.groupSelection, [def.group]: id } }));

@@ -114,7 +114,12 @@ export function importPsd(bytes: Uint8Array, name: string): PsdImportResult {
 }
 
 function toRaster(doc: PSDocument, l: PsdLayer, inh: Inherited, label: string, warn: (m: string) => void): RasterLayer {
-  const layer = doc.createRasterLayer(l.name ?? 'Layer');
+  // keep the layer's own bounds: content past the canvas edge is preserved, as in Photoshop
+  const img = l.imageData && l.imageData.width > 0 && l.imageData.height > 0 ? l.imageData : null;
+  const layer = img
+    ? doc.createRasterLayer(l.name ?? 'Layer', { x: l.left ?? 0, y: l.top ?? 0, width: img.width, height: img.height })
+    : doc.createRasterLayer(l.name ?? 'Layer');
+  if (img) layer.pixels.set(img.data);
   layer.visible = !(inh.hidden || l.hidden);
   layer.opacity = clamp01((l.opacity ?? 1) * (l.fillOpacity ?? 1) * inh.opacity);
   layer.locked = !!l.protected?.all;
@@ -131,12 +136,9 @@ function toRaster(doc: PSDocument, l: PsdLayer, inh: Inherited, label: string, w
   }
   if (l.clipping) warn(`Clipping on "${label}" was not imported; the layer shows unclipped.`);
 
-  if (l.imageData) {
-    blit(layer.pixels, doc.width, doc.height, l.imageData.data, l.imageData.width, l.imageData.height, l.left ?? 0, l.top ?? 0);
-  }
   if (l.mask && !l.mask.disabled) {
     const rel = l.mask.positionRelativeToLayer;
-    applyMask(layer.pixels, doc.width, doc.height, l.mask, rel ? (l.left ?? 0) : 0, rel ? (l.top ?? 0) : 0);
+    applyMask(layer, l.mask, rel ? (l.left ?? 0) : 0, rel ? (l.top ?? 0) : 0);
     warn(`Layer mask on "${label}" was applied to the layer's pixels.`);
   }
   return layer;
@@ -167,9 +169,11 @@ function blit(dst: Uint8ClampedArray, dw: number, dh: number, src: ArrayLike<num
 }
 
 /** Multiply layer alpha by the mask (grey value in the mask's red channel); outside the mask uses its default colour. */
-function applyMask(px: Uint8ClampedArray, dw: number, dh: number, m: LayerMaskData, offX = 0, offY = 0): void {
+function applyMask(layer: RasterLayer, m: LayerMaskData, offX = 0, offY = 0): void {
+  const px = layer.pixels, dw = layer.width, dh = layer.height;
   const def = (m.defaultColor ?? 255) / 255;
-  const mx = (m.left ?? 0) + offX, my = (m.top ?? 0) + offY;
+  // mask origin relative to the layer buffer
+  const mx = (m.left ?? 0) + offX - layer.x, my = (m.top ?? 0) + offY - layer.y;
   const img = m.imageData;
   const mw = img?.width ?? 0, mh = img?.height ?? 0;
   for (let y = 0; y < dh; y++) {

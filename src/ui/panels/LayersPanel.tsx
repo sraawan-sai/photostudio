@@ -39,13 +39,15 @@ function Thumb({ doc, layer }: { doc: PSDocument; layer: Layer }) {
       const sy = Math.min(doc.height - 1, Math.floor((y + 0.5) / s));
       for (let x = 0; x < w; x++) {
         const sx = Math.min(doc.width - 1, Math.floor((x + 0.5) / s));
-        const si = (sy * doc.width + sx) * 4, di = (y * w + x) * 4;
+        const lx = sx - layer.x, ly = sy - layer.y;
+        if (lx < 0 || ly < 0 || lx >= layer.width || ly >= layer.height) continue;
+        const si = (ly * layer.width + lx) * 4, di = (y * w + x) * 4;
         out.data[di] = layer.pixels[si]!; out.data[di + 1] = layer.pixels[si + 1]!;
         out.data[di + 2] = layer.pixels[si + 2]!; out.data[di + 3] = layer.pixels[si + 3]!;
       }
     }
     c.getContext('2d')!.putImageData(out, 0, 0);
-  }, [doc, layer, layer.revision, w, h, s]);
+  }, [doc, layer, layer.revision, layer.x, layer.y, w, h, s]);
   return <canvas ref={ref} width={w} height={h} style={{ width: w, height: h }} />;
 }
 

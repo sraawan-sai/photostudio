@@ -26,8 +26,11 @@ function psdBytes(children: Layer[], extra: Partial<Psd> = {}): Uint8Array {
   );
 }
 
+/** Pixel of a layer at document coordinates (transparent outside the layer's bounds). */
 const px = (d: PSDocument, layer: number, x: number, y: number) => {
-  const i = (y * d.width + x) * 4, p = d.layers[layer]!.pixels;
+  const l = d.layers[layer]!, lx = x - l.x, ly = y - l.y;
+  if (lx < 0 || ly < 0 || lx >= l.width || ly >= l.height) return [0, 0, 0, 0];
+  const i = (ly * l.width + lx) * 4, p = l.pixels;
   return [p[i], p[i + 1], p[i + 2], p[i + 3]];
 };
 
@@ -56,12 +59,18 @@ describe('PSD import', () => {
     expect(doc!.history.canUndo).toBeFalsy();
   });
 
-  it('places smaller layers at their offset and clips them to the canvas', () => {
+  it('keeps layer bounds, including content past the canvas edge', () => {
     const { doc } = importPsd(psdBytes([
       { name: 'Dot', left: 3, top: 2, right: 5, bottom: 4, imageData: solid(2, 2, 255, 0, 0) },
     ]), 'b.psd');
+    const l = doc!.layers[0]!;
+    expect([l.x, l.y, l.width, l.height]).toEqual([3, 2, 2, 2]);
     expect(px(doc!, 0, 3, 2)).toEqual([255, 0, 0, 255]);
+    expect(px(doc!, 0, 4, 3)).toEqual([255, 0, 0, 255]); // outside the 4×3 canvas, still there
     expect(px(doc!, 0, 0, 0)).toEqual([0, 0, 0, 0]);
+    // the composite shows only what is on the canvas
+    const c = doc!.composite(), i = (2 * W + 3) * 4;
+    expect(Array.from(c.subarray(i, i + 4))).toEqual([255, 0, 0, 255]);
   });
 
   it('dissolves groups, keeping their layers and folding in visibility and opacity', () => {

@@ -20,7 +20,13 @@ export interface RasterLayer {
   locked: boolean;
   opacity: number; // 0..1
   blendMode: BlendMode;
-  /** RGBA, width*height*4, same size as document in Phase 1 */
+  /** Position of the pixel buffer's top-left corner in document pixels (may be negative). */
+  x: number;
+  y: number;
+  /** Size of the pixel buffer. A layer can extend past the canvas; nothing outside is lost. */
+  width: number;
+  height: number;
+  /** RGBA, width*height*4 */
   pixels: Uint8ClampedArray;
   /** bumps on every pixel change so caches/thumbnails know to refresh */
   revision: number;
@@ -36,8 +42,14 @@ export interface LayerSnapshot {
   locked: boolean;
   opacity: number;
   blendMode: BlendMode;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
   revision: number;
 }
+
+export interface Rect { x: number; y: number; width: number; height: number }
 
 interface DocEvents extends Record<string, unknown> {
   changed: { reason: string };
@@ -89,7 +101,10 @@ export class PSDocument {
     this.history.onChange(() => this.touch('history'));
   }
 
-  createRasterLayer(name: string): RasterLayer {
+  /** New empty layer; covers the canvas unless `rect` gives its own bounds. */
+  createRasterLayer(name: string, rect?: Rect): RasterLayer {
+    const r = rect ?? { x: 0, y: 0, width: this.width, height: this.height };
+    if (r.width < 1 || r.height < 1 || r.width > 30000 || r.height > 30000) throw new Error(`Invalid layer size ${r.width}×${r.height}`);
     return {
       id: uid('layer'),
       kind: 'raster',
@@ -98,7 +113,8 @@ export class PSDocument {
       locked: false,
       opacity: 1,
       blendMode: 'normal',
-      pixels: new Uint8ClampedArray(this.width * this.height * 4),
+      x: r.x, y: r.y, width: r.width, height: r.height,
+      pixels: new Uint8ClampedArray(r.width * r.height * 4),
       revision: 0,
     };
   }
@@ -132,7 +148,7 @@ export class PSDocument {
     const out = new Uint8ClampedArray(this.width * this.height * 4);
     for (const layer of this.layers) {
       if (!layer.visible || layer.opacity <= 0) continue;
-      compositeNormal(out, layer.pixels, layer.opacity);
+      compositeLayer(out, this.width, this.height, layer);
     }
     this.compositeCache = out;
     return out;
@@ -146,12 +162,13 @@ export class PSDocument {
       const i = (yi * this.width + xi) * 4, c = this.compositeCache;
       return [c[i]!, c[i + 1]!, c[i + 2]!, c[i + 3]!];
     }
-    const px = new Uint8ClampedArray(4), src = new Uint8ClampedArray(4);
-    const i = (yi * this.width + xi) * 4;
+    const px = new Uint8ClampedArray(4);
     for (const layer of this.layers) {
       if (!layer.visible || layer.opacity <= 0) continue;
-      src.set(layer.pixels.subarray(i, i + 4));
-      compositeNormal(px, src, layer.opacity);
+      const lx = xi - layer.x, ly = yi - layer.y;
+      if (lx < 0 || ly < 0 || lx >= layer.width || ly >= layer.height) continue;
+      const i = (ly * layer.width + lx) * 4;
+      compositeNormal(px, layer.pixels.subarray(i, i + 4), layer.opacity);
     }
     return [px[0]!, px[1]!, px[2]!, px[3]!];
   }
@@ -161,15 +178,19 @@ export class PSDocument {
     const s = Math.min(maxW / this.width, maxH / this.height, 1);
     const w = Math.max(1, Math.round(this.width * s)), h = Math.max(1, Math.round(this.height * s));
     const out = new Uint8ClampedArray(w * h * 4);
-    const src = new Uint8ClampedArray(4);
     const visible = this.layers.filter((l) => l.visible && l.opacity > 0);
     for (let y = 0; y < h; y++) {
       const sy = Math.min(this.height - 1, Math.floor((y + 0.5) / s));
       for (let x = 0; x < w; x++) {
         const sx = Math.min(this.width - 1, Math.floor((x + 0.5) / s));
-        const si = (sy * this.width + sx) * 4, di = (y * w + x) * 4;
+        const di = (y * w + x) * 4;
         const dst = out.subarray(di, di + 4);
-        for (const l of visible) { src.set(l.pixels.subarray(si, si + 4)); compositeNormal(dst, src, l.opacity); }
+        for (const l of visible) {
+          const lx = sx - l.x, ly = sy - l.y;
+          if (lx < 0 || ly < 0 || lx >= l.width || ly >= l.height) continue;
+          const si = (ly * l.width + lx) * 4;
+          compositeNormal(dst, l.pixels.subarray(si, si + 4), l.opacity);
+        }
       }
     }
     return { width: w, height: h, data: out };
@@ -177,7 +198,7 @@ export class PSDocument {
 
   /** Changes whenever anything affecting the composite changes. */
   compositeKey(): string {
-    return this.layers.map((l) => `${l.id}:${l.revision}:${l.visible ? 1 : 0}:${l.opacity}`).join('|');
+    return this.layers.map((l) => `${l.id}:${l.revision}:${l.visible ? 1 : 0}:${l.opacity}:${l.x},${l.y}`).join('|');
   }
 
   /** Approximate memory held by layer buffers (bytes). */
@@ -190,6 +211,36 @@ export function fillRGBA(buf: Uint8ClampedArray, r: number, g: number, b: number
   for (let i = 0; i < buf.length; i += 4) {
     buf[i] = r; buf[i + 1] = g; buf[i + 2] = b; buf[i + 3] = a;
   }
+}
+
+/** Composite one layer (at its own position) into a document-sized buffer, clipped to the canvas. */
+export function compositeLayer(out: Uint8ClampedArray, dw: number, dh: number, l: RasterLayer): void {
+  const x0 = Math.max(0, l.x), x1 = Math.min(dw, l.x + l.width);
+  const y0 = Math.max(0, l.y), y1 = Math.min(dh, l.y + l.height);
+  if (x1 <= x0 || y1 <= y0) return;
+  for (let y = y0; y < y1; y++) {
+    const di = (y * dw + x0) * 4, si = ((y - l.y) * l.width + (x0 - l.x)) * 4, n = (x1 - x0) * 4;
+    compositeNormal(out.subarray(di, di + n), l.pixels.subarray(si, si + n), l.opacity);
+  }
+}
+
+/** Bounds of the layer's non-transparent pixels in document coordinates, or null if it is empty. */
+export function layerContentBounds(l: RasterLayer): Rect | null {
+  const { width: w, height: h, pixels: p } = l;
+  let minX = w, minY = h, maxX = -1, maxY = -1;
+  for (let y = 0; y < h; y++) {
+    const row = y * w * 4;
+    let first = -1, last = -1;
+    for (let x = 0; x < w; x++) if (p[row + x * 4 + 3]! > 0) { first = x; break; }
+    if (first < 0) continue;
+    for (let x = w - 1; x >= first; x--) if (p[row + x * 4 + 3]! > 0) { last = x; break; }
+    if (y < minY) minY = y;
+    maxY = y;
+    if (first < minX) minX = first;
+    if (last > maxX) maxX = last;
+  }
+  if (maxY < 0) return null;
+  return { x: l.x + minX, y: l.y + minY, width: maxX - minX + 1, height: maxY - minY + 1 };
 }
 
 /** Porter-Duff source-over with straight (non-premultiplied) alpha. */
