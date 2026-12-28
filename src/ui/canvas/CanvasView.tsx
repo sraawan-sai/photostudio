@@ -6,11 +6,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   CanvasRenderer, getTool, snapValue, docCommands, unitsPerInch, niceTickStep, formatUnit, layerContentBounds, xform,
-  imageOps, selections,
+  imageOps, selections, paint, nextRevision,
   type PSDocument, type Viewport, type Guide, type ToolId, type Rect, type TransformState, type Layer, type LayerPixels,
   type Selection, type SelectionMode,
 } from '@engine/index';
-import { bgColor } from '../../app/editCommands';
+import { bgColor, fgColor } from '../../app/editCommands';
+import { gradientStops } from '../../app/gradients';
+import { useBrushDynamics } from '../panels/BrushPanels';
 import { useTransform } from '../../store/transformStore';
 import { useView } from '../../store/viewStore';
 import { useTools } from '../../store/toolStore';
@@ -48,9 +50,27 @@ type Drag =
   /** Marquee: dragging inside the selection moves its outline only */
   | { kind: 'sel-move'; from: Pt; dx: number; dy: number }
   /** Move tool with a selection: the selected pixels float and follow the pointer (Alt: a copy) */
-  | { kind: 'float'; layerId: string; piece: LayerPixels; from: Pt; dx: number; dy: number; duplicate: boolean };
+  | { kind: 'float'; layerId: string; piece: LayerPixels; from: Pt; dx: number; dy: number; duplicate: boolean }
+  /** Brush, Pencil, Eraser, Clone Stamp */
+  | { kind: 'paint'; tool: ToolId; stroke: import('@engine/index').paint.PaintStroke; smoother: import('@engine/index').paint.Smoother; pen: boolean }
+  /** Gradient tool: dragging the gradient line */
+  | { kind: 'gradient'; start: Pt; cur: Pt };
 
 type Pt = { x: number; y: number };
+
+const PAINT_TOOLS = new Set<ToolId>(['brush', 'pencil', 'eraser', 'clone-stamp']);
+const STROKE_LABEL: Partial<Record<ToolId, string>> = { brush: 'Brush Tool', pencil: 'Pencil', eraser: 'Eraser', 'clone-stamp': 'Clone Stamp' };
+
+/** Brush tip from the options bar and Brush Settings panel. */
+function currentTip(tool: ToolId): { tip: import('@engine/index').BrushTip; spacing: number; pressure: boolean } {
+  const b = useTools.getState().brush, d = useBrushDynamics.getState();
+  const pencil = tool === 'pencil';
+  return {
+    tip: { size: b.size, hardness: pencil ? 1 : b.hardness / 100, roundness: d.roundness / 100, angle: d.angle, aliased: pencil },
+    spacing: pencil ? 0.1 : Math.max(0.01, d.spacing / 100),
+    pressure: d.sizeControl === 'pressure',
+  };
+}
 
 /** Marching-ants outlines, computed once per selection. */
 const outlineCache = new WeakMap<Selection, Float32Array>();
@@ -106,6 +126,14 @@ export function CanvasView({ doc, vp }: { doc: PSDocument; vp: Viewport }) {
   /** selected pixels being moved (drawn in place of the layer while dragging) */
   const floatRef = useRef<{ layerId: string; base: CanvasImageSource; baseX: number; baseY: number; piece: CanvasImageSource; x: number; y: number } | null>(null);
   const antsPhase = useRef(0);
+  /** brush-size circle drawn on its own canvas so hovering does not redraw the document */
+  const cursorRef = useRef<HTMLCanvasElement>(null);
+  const hoverRef = useRef<Pt | null>(null);
+  /** Clone Stamp source (Alt-click) and, with Aligned, the source−destination offset kept between strokes */
+  const cloneSrc = useRef<Pt | null>(null);
+  const cloneOffset = useRef<Pt | null>(null);
+  /** end of the last stroke per layer, for Shift-click straight lines */
+  const lastEnd = useRef<{ layerId: string; pt: Pt } | null>(null);
 
   const prefs = useView();
   const active = useTools((s) => s.active);
@@ -135,6 +163,7 @@ export function CanvasView({ doc, vp }: { doc: PSDocument; vp: Viewport }) {
       }, dpr);
       if (xt) drawTransformBox(ctx, dpr, xt);
       drawSelection(ctx, dpr);
+      if (drag.current?.kind === 'gradient') drawGradientLine(ctx, dpr, drag.current.start, drag.current.cur);
       // a new guide being dragged from a ruler is not in doc.guides yet
       const d = drag.current;
       if (d?.kind === 'guide' && !d.guide && !d.outside) {
@@ -186,6 +215,93 @@ export function CanvasView({ doc, vp }: { doc: PSDocument; vp: Viewport }) {
     ctx.strokeStyle = '#000000'; ctx.setLineDash([4, 4]); ctx.lineDashOffset = -antsPhase.current; ctx.stroke(path);
     ctx.setLineDash([]); ctx.lineDashOffset = 0;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
+  };
+
+  const drawGradientLine = (ctx: CanvasRenderingContext2D, dpr: number, a: Pt, b: Pt) => {
+    const p = vp.docToScreen(a), q = vp.docToScreen(b);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(0,0,0,0.5)';
+    ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(q.x, q.y); ctx.stroke();
+    ctx.lineWidth = 1; ctx.strokeStyle = '#ffffff'; ctx.stroke();
+    for (const c of [p, q]) { ctx.beginPath(); ctx.arc(c.x, c.y, 4, 0, Math.PI * 2); ctx.fillStyle = '#fff'; ctx.fill(); ctx.strokeStyle = '#000'; ctx.stroke(); }
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+  };
+
+  /** Brush outline (and Clone Stamp source) on the cursor overlay. */
+  const drawCursor = () => {
+    const c = cursorRef.current;
+    if (!c) return;
+    const dpr = window.devicePixelRatio || 1;
+    const w = Math.round(vp.viewWidth * dpr), h = Math.round(vp.viewHeight * dpr);
+    if (c.width !== w || c.height !== h) { c.width = w; c.height = h; c.style.width = `${vp.viewWidth}px`; c.style.height = `${vp.viewHeight}px`; }
+    const ctx = c.getContext('2d')!;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    const pt = hoverRef.current;
+    if (!pt || tempTool || !PAINT_TOOLS.has(tool) || xfSession) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const r = (useTools.getState().brush.size / 2) * vp.zoom;
+    const ring = (x: number, y: number, rad: number) => {
+      ctx.beginPath(); ctx.arc(x, y, Math.max(rad, 0.5), 0, Math.PI * 2);
+      ctx.lineWidth = 2; ctx.strokeStyle = 'rgba(0,0,0,0.55)'; ctx.stroke();
+      ctx.lineWidth = 1; ctx.strokeStyle = 'rgba(255,255,255,0.95)'; ctx.stroke();
+    };
+    const cross = (x: number, y: number, s: number) => {
+      ctx.beginPath(); ctx.moveTo(x - s, y); ctx.lineTo(x + s, y); ctx.moveTo(x, y - s); ctx.lineTo(x, y + s);
+      ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(0,0,0,0.5)'; ctx.stroke(); ctx.lineWidth = 1; ctx.strokeStyle = '#fff'; ctx.stroke();
+    };
+    if (r >= 3) ring(pt.x, pt.y, r); else cross(pt.x, pt.y, 6);
+    if (tool === 'clone-stamp') {
+      // where the source is: while painting it follows the stroke; before, at the Alt-click point
+      const d = drag.current, docPt = vp.screenToDoc(pt);
+      const src = d?.kind === 'paint' && cloneOffset.current ? { x: docPt.x + cloneOffset.current.x, y: docPt.y + cloneOffset.current.y } : cloneSrc.current;
+      if (src) { const s = vp.docToScreen(src); cross(s.x, s.y, 7); }
+    }
+  };
+
+  /** Upload the painted area and redraw. */
+  const flushPaint = (stroke: import('@engine/index').paint.PaintStroke) => {
+    const r = stroke.takeDirty();
+    if (!r) return;
+    stroke.layer.revision = nextRevision();
+    renderer.current.patchLayer(stroke.layer, r);
+    draw();
+  };
+
+  const startPaint = (e: React.PointerEvent, docPt: Pt): void => {
+    const info = (m: string) => useInfo.getState().set({ message: m });
+    const layer = doc.layers.find((l) => l.id === doc.activeLayerId);
+    if (!layer) { info('Select a layer to paint on.'); return; }
+    if (tool === 'clone-stamp' && e.altKey) {
+      cloneSrc.current = { x: docPt.x, y: docPt.y }; cloneOffset.current = null;
+      info(`Clone source set at ${Math.round(docPt.x)}, ${Math.round(docPt.y)}. Now paint where you want the copy.`);
+      drawCursor();
+      return;
+    }
+    if (layer.locked && !imageOps.isBackground(doc, layer)) { info(`"${layer.name}" is locked. Unlock it in the Layers panel to paint on it.`); return; }
+    if (!layer.visible) { info(`"${layer.name}" is hidden. Show it to paint on it.`); return; }
+    const t = useTools.getState(), b = t.brush;
+    let clone: import('@engine/index').StrokeOptions['clone'];
+    if (tool === 'clone-stamp') {
+      if (!cloneSrc.current) { info('Clone Stamp: Alt-click to set where to copy from, then paint.'); return; }
+      const o = t.cloneOpts.aligned && cloneOffset.current ? cloneOffset.current
+        : { x: Math.round(cloneSrc.current.x - docPt.x), y: Math.round(cloneSrc.current.y - docPt.y) };
+      cloneOffset.current = o;
+      const px = t.cloneOpts.allLayers ? doc.composite().slice() : paint.layerOnCanvas(doc, layer);
+      clone = { pixels: px, width: doc.width, height: doc.height, dx: o.x, dy: o.y };
+    }
+    const stroke = new paint.PaintStroke(doc, layer, {
+      kind: tool === 'eraser' ? 'erase' : tool === 'clone-stamp' ? 'clone' : 'paint',
+      color: fgColor(), background: bgColor(), opacity: b.opacity / 100, flow: b.flow / 100, clone,
+    });
+    const { tip, spacing, pressure } = currentTip(tool);
+    const pen = e.pointerType === 'pen';
+    const p = pen ? e.pressure || 0.5 : 1;
+    // Shift-click: straight line from where the last stroke on this layer ended
+    if (e.shiftKey && lastEnd.current?.layerId === layer.id) stroke.lineTo(lastEnd.current.pt.x, lastEnd.current.pt.y, tip, spacing, p, pressure && pen);
+    stroke.lineTo(docPt.x, docPt.y, tip, spacing, p, pressure && pen);
+    drag.current = { kind: 'paint', tool, stroke, smoother: new paint.Smoother(tool === 'pencil' ? 0 : b.smoothing), pen };
+    flushPaint(stroke);
   };
 
   /** The rectangle (document px) the marquee drag describes, honouring Fixed Ratio / Fixed Size, Shift and Alt. */
@@ -284,6 +400,9 @@ export function CanvasView({ doc, vp }: { doc: PSDocument; vp: Viewport }) {
   // redraw triggers
   useEffect(() => draw(), [draw, prefs.tick, prefs.showGrid, prefs.showGuides, prefs.showPixelGrid, prefs.showRulers, prefs.units, prefs.gridSize, prefs.gridSubdivisions, prefs.gridColor, prefs.guideColor, theme]);
   useEffect(() => doc.events.on('changed', () => draw()), [doc, draw]);
+  // brush circle follows [ ] size changes and tool switches
+  const brushSize = useTools((t) => t.brush.size);
+  useEffect(() => drawCursor(), [brushSize, tool, tempTool]); // eslint-disable-line react-hooks/exhaustive-deps
   // marching ants
   useEffect(() => {
     const t = window.setInterval(() => {
@@ -452,6 +571,31 @@ export function CanvasView({ doc, vp }: { doc: PSDocument; vp: Viewport }) {
         break;
       }
       case 'eyedropper': drag.current = { kind: 'sample', alt: e.altKey }; sampleAt(pt, e.altKey); break;
+      case 'brush': case 'pencil': case 'eraser': case 'clone-stamp': startPaint(e, docPt); break;
+      case 'gradient': {
+        const layer = doc.layers.find((l) => l.id === doc.activeLayerId);
+        if (!layer || (layer.locked && !imageOps.isBackground(doc, layer)) || !layer.visible) { useInfo.getState().set({ message: 'Select a visible, unlocked layer for the gradient.' }); break; }
+        drag.current = { kind: 'gradient', start: docPt, cur: docPt };
+        break;
+      }
+      case 'paint-bucket': case 'magic-wand': {
+        const layer = doc.layers.find((l) => l.id === doc.activeLayerId);
+        const t = useTools.getState(), o = t.fillOpts;
+        if (docPt.x < 0 || docPt.y < 0 || docPt.x >= doc.width || docPt.y >= doc.height) break;
+        if (!layer && !o.allLayers) break;
+        const src = o.allLayers || !layer ? doc.composite() : paint.layerOnCanvas(doc, layer);
+        const mask = paint.similarMask(src, doc.width, doc.height, docPt.x, docPt.y, t.tolerance, o.contiguous, o.antiAlias);
+        if (tool === 'magic-wand') {
+          const mode: SelectionMode = e.shiftKey && e.altKey ? 'intersect' : e.shiftKey ? 'add' : e.altKey ? 'subtract' : t.marquee.mode;
+          imageOps.setSelection(doc, selections.combine(doc.selection, mask, doc.width, doc.height, mode), 'Magic Wand');
+          break;
+        }
+        if (!layer) break;
+        if (layer.locked && !imageOps.isBackground(doc, layer)) { useInfo.getState().set({ message: `"${layer.name}" is locked.` }); break; }
+        if (!layer.visible) { useInfo.getState().set({ message: `"${layer.name}" is hidden.` }); break; }
+        if (!paint.paintMask(doc, layer, mask, fgColor(), o.opacity / 100, 'Paint Bucket')) useInfo.getState().set({ message: 'Nothing to fill there (outside the selection?).' });
+        break;
+      }
       case 'marquee-rect': case 'marquee-ellipse': case 'marquee-row': case 'marquee-col': {
         const m = useTools.getState().marquee;
         const mode: SelectionMode = e.shiftKey && e.altKey ? 'intersect' : e.shiftKey ? 'add' : e.altKey ? 'subtract' : m.mode;
@@ -509,7 +653,33 @@ export function CanvasView({ doc, vp }: { doc: PSDocument; vp: Viewport }) {
   const onPointerMove = (e: React.PointerEvent) => {
     const pt = local(e);
     updateInfo(pt);
+    hoverRef.current = pt;
+    drawCursor();
     const d = drag.current;
+    if (d?.kind === 'paint') {
+      const { tip, spacing, pressure } = currentTip(d.tool);
+      const events = (e.nativeEvent as PointerEvent).getCoalescedEvents?.() ?? [];
+      const pts = events.length ? events : [e.nativeEvent as PointerEvent];
+      const rect = wrapRef.current!.getBoundingClientRect();
+      for (const ev of pts) {
+        const q = d.smoother.push(ev.clientX - rect.left, ev.clientY - rect.top);
+        const dp = vp.screenToDoc(q);
+        d.stroke.lineTo(dp.x, dp.y, tip, spacing, d.pen ? ev.pressure || 0.5 : 1, pressure && d.pen);
+      }
+      flushPaint(d.stroke);
+      return;
+    }
+    if (d?.kind === 'gradient') {
+      let c = vp.screenToDoc(pt);
+      if (e.shiftKey) { // 45° steps
+        const a = Math.round(Math.atan2(c.y - d.start.y, c.x - d.start.x) / (Math.PI / 4)) * (Math.PI / 4), len = Math.hypot(c.x - d.start.x, c.y - d.start.y);
+        c = { x: d.start.x + Math.cos(a) * len, y: d.start.y + Math.sin(a) * len };
+      }
+      d.cur = c;
+      useInfo.getState().set({ message: `Gradient: ${Math.round(Math.hypot(c.x - d.start.x, c.y - d.start.y))} px, ${Math.round((Math.atan2(-(c.y - d.start.y), c.x - d.start.x) * 180) / Math.PI)}°` });
+      draw();
+      return;
+    }
     if (!d && xfSession && !tempTool) {
       const hit = transformHit(xfSession.state, pt, vp.screenToDoc(pt));
       let c = 'move';
@@ -600,6 +770,19 @@ export function CanvasView({ doc, vp }: { doc: PSDocument; vp: Viewport }) {
       docCommands.translateLayer(doc, d.layerId, d.dx, d.dy);
       useInfo.getState().set({ message: '' });
     }
+    if (d.kind === 'paint') {
+      const end = d.stroke.end;
+      d.stroke.commit(STROKE_LABEL[d.tool] ?? 'Paint');
+      if (end) lastEnd.current = { layerId: d.stroke.layer.id, pt: end };
+    }
+    if (d.kind === 'gradient') {
+      const layer = doc.layers.find((l) => l.id === doc.activeLayerId);
+      if (layer && Math.hypot(d.cur.x - d.start.x, d.cur.y - d.start.y) >= 1) {
+        const t = useTools.getState();
+        paint.drawGradient(doc, layer, t.gradientOpts.type, d.start, d.cur, gradientStops(t.gradientId), t.brush.opacity / 100, t.gradientOpts.reverse);
+      }
+      useInfo.getState().set({ message: '' });
+    }
     if (d.kind === 'marquee') {
       if (!d.moved) { if (d.mode === 'new' && doc.selection) imageOps.setSelection(doc, null, 'Deselect'); }
       else {
@@ -667,7 +850,8 @@ export function CanvasView({ doc, vp }: { doc: PSDocument; vp: Viewport }) {
     : tool === 'eyedropper' ? 'crosshair'
     : tool === 'rotate-view' ? 'alias'
     : tool === 'move' ? 'move'
-    : tool.startsWith('marquee') ? 'crosshair'
+    : tool.startsWith('marquee') || tool === 'magic-wand' || tool === 'gradient' || tool === 'paint-bucket' ? 'crosshair'
+    : PAINT_TOOLS.has(tool) ? ((useTools.getState().brush.size * vp.zoom) / 2 >= 3 ? 'none' : 'crosshair')
     : getTool(tool).available ? 'default' : 'not-allowed';
 
   return (
@@ -688,11 +872,12 @@ export function CanvasView({ doc, vp }: { doc: PSDocument; vp: Viewport }) {
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
         onPointerCancel={onPointerUp}
-        onPointerLeave={() => updateInfo(null)}
+        onPointerLeave={() => { updateInfo(null); hoverRef.current = null; drawCursor(); }}
         onContextMenu={(e) => e.preventDefault()}
         data-testid="viewport"
       >
         <canvas ref={canvasRef} />
+        <canvas ref={cursorRef} style={{ position: 'absolute', left: 0, top: 0, pointerEvents: 'none' }} />
       </div>
     </div>
   );

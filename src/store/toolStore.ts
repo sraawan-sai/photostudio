@@ -23,6 +23,11 @@ interface ToolState {
   gradientId: string;
   shape: { fill: string; stroke: string; strokeWidth: number; radius: number; sides: number };
   tolerance: number;
+  /** Paint Bucket / Magic Wand */
+  fillOpts: { contiguous: boolean; antiAlias: boolean; allLayers: boolean; opacity: number };
+  gradientOpts: { type: 'linear' | 'radial' | 'angle' | 'reflected' | 'diamond'; reverse: boolean };
+  /** Clone Stamp: Aligned keeps the source offset between strokes; Sample All Layers clones the visible image */
+  cloneOpts: { aligned: boolean; allLayers: boolean };
   /** Move tool: click picks the topmost layer with pixels under the cursor */
   moveAutoSelect: boolean;
   setTool(id: ToolId): void;
@@ -31,7 +36,7 @@ interface ToolState {
   setBackground(c: RGB): void;
   swapColors(): void;
   resetColors(): void;
-  patch<K extends 'brush' | 'type' | 'marquee' | 'shape'>(k: K, v: Partial<ToolState[K]>): void;
+  patch<K extends 'brush' | 'type' | 'marquee' | 'shape' | 'fillOpts' | 'gradientOpts' | 'cloneOpts'>(k: K, v: Partial<ToolState[K]>): void;
   set(v: Partial<Pick<ToolState, 'zoomScrubby' | 'eyedropperSample' | 'gradientId' | 'tolerance' | 'moveAutoSelect'>>): void;
 }
 
@@ -52,6 +57,9 @@ export const useTools = create<ToolState>((set, get) => ({
   gradientId: 'fg-bg',
   shape: { fill: '#3a7bd5', stroke: 'none', strokeWidth: 1, radius: 0, sides: 5 },
   tolerance: 32,
+  fillOpts: { contiguous: true, antiAlias: true, allLayers: false, opacity: 100 },
+  gradientOpts: { type: 'linear', reverse: false },
+  cloneOpts: { aligned: true, allLayers: false },
   moveAutoSelect: false,
   setTool(id) {
     const def = getTool(id);
@@ -70,7 +78,7 @@ export const useTools = create<ToolState>((set, get) => ({
       return;
     }
     if (inSet) return;
-    const first = candidates[0]!;
+    const first = candidates.find((c) => c.available) ?? candidates[0]!; // e.g. W picks Magic Wand while Object Selection is not built
     get().setTool(groupSelection[first.group] && toolsInGroup(first.group).some((t) => t.id === groupSelection[first.group] && t.key === key.toUpperCase())
       ? groupSelection[first.group]! : first.id);
   },

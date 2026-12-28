@@ -204,7 +204,7 @@ export const COMMANDS: Command[] = [
   { id: 'edit.fill', label: 'Fill…', menu: 'Edit', key: 'Shift+F5', sep: true, needsDoc: true, run: dlg('fill') },
   { id: 'edit.fillForeground', label: 'Fill with Foreground Color', menu: 'Tools', key: 'Alt+Backspace', needsDoc: true, run: () => ed.fill(ed.fgColor(), 1, false, 'Fill') },
   { id: 'edit.fillBackground', label: 'Fill with Background Color', menu: 'Tools', key: 'Mod+Backspace', needsDoc: true, run: () => ed.fill(ed.bgColor(), 1, false, 'Fill') },
-  { id: 'edit.stroke', label: 'Stroke…', menu: 'Edit', phase: 4 },
+  { id: 'edit.stroke', label: 'Stroke…', menu: 'Edit', needsDoc: true, enabled: hasSel, run: dlg('stroke') },
   { id: 'edit.freeTransform', label: 'Free Transform', menu: 'Edit', key: 'Mod+T', sep: true, needsDoc: true, run: freeTransform },
   { id: 'edit.contentAwareScale', label: 'Content-Aware Scale', menu: 'Edit', key: 'Mod+Alt+Shift+C', phase: 9 },
   { id: 'edit.shortcuts', label: 'Keyboard Shortcuts…', menu: 'Edit', key: 'Mod+Alt+Shift+K', sep: true, run: () => useDialogs.getState().show('shortcuts') },

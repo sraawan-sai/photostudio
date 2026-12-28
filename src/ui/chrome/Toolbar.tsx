@@ -36,7 +36,7 @@ export function Toolbar() {
         if (group === '|') return <div className="tsep" key={`sep${i}`} />;
         const tools = toolsInGroup(group);
         if (tools.length === 0) return null;
-        const shownId = tools.some((t) => t.id === active) ? active : groupSel[group] ?? tools[0]!.id;
+        const shownId = tools.some((t) => t.id === active) ? active : groupSel[group] ?? (tools.find((t) => t.available) ?? tools[0]!).id; // a slot shows a working tool first
         const shown = tools.find((t) => t.id === shownId) ?? tools[0]!;
         return (
           <div className="slot" key={group}>

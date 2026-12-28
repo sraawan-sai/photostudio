@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 export type DialogId = 'new' | 'shortcuts' | 'preferences' | 'about' | 'status' | 'save-workspace' | 'new-guide'
-  | 'image-size' | 'canvas-size' | 'trim' | 'fill' | 'modify-expand' | 'modify-contract' | 'modify-feather' | 'modify-border' | null;
+  | 'image-size' | 'canvas-size' | 'trim' | 'fill' | 'modify-expand' | 'modify-contract' | 'modify-feather' | 'modify-border' | 'stroke' | null;
 interface DialogState { open: DialogId; alert: { title: string; body: string } | null; show(d: DialogId): void; close(): void; showAlert(title: string, body: string): void; closeAlert(): void }
 export const useDialogs = create<DialogState>((set) => ({
   open: null, alert: null,

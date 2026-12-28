@@ -58,6 +58,19 @@ export class CanvasRenderer {
     return entry.canvas;
   }
 
+  /**
+   * Upload only part of a layer (brush strokes): the cached canvas is patched and marked current,
+   * instead of re-uploading the whole layer.
+   */
+  patchLayer(layer: Layer, rect: { x: number; y: number; width: number; height: number }): void {
+    const entry = this.cache.get(layer.id);
+    if (!entry || entry.canvas.width !== layer.width || entry.canvas.height !== layer.height) return; // full upload on next render
+    const ctx = entry.canvas.getContext('2d') as CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
+    const img = new ImageData(layer.pixels as unknown as Uint8ClampedArray<ArrayBuffer>, layer.width, layer.height);
+    ctx.putImageData(img, 0, 0, rect.x, rect.y, rect.width, rect.height);
+    entry.revision = layer.revision;
+  }
+
   /** Free caches for layers that no longer exist. */
   prune(doc: PSDocument): void {
     const live = new Set(doc.layers.map((l) => l.id));

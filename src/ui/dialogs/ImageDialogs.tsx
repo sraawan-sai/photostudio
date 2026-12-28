@@ -193,6 +193,26 @@ function FillDialog({ onClose }: { onClose: () => void }) {
   );
 }
 
+function StrokeDialog({ onClose }: { onClose: () => void }) {
+  const [width, setWidth] = useState(3);
+  const [choice, setChoice] = useState<FillChoice>('foreground'), [custom, setCustom] = useState('#000000');
+  const [location, setLocation] = useState<'inside' | 'center' | 'outside'>('center');
+  const [opacity, setOpacity] = useState(100);
+  const ok = width >= 1 && width <= 250;
+  return (
+    <Modal title="Stroke" onClose={onClose} width={380} testId="stroke-dialog"
+      footer={<Footer onClose={onClose} disabled={!ok} onOk={() => run('Stroke', () => ed.strokeSelection(width, choiceColor(choice, custom), location, opacity / 100), onClose)} />}>
+      <div className="form-grid">
+        <label>Width</label><div className="prow" style={{ margin: 0 }}><input type="number" autoFocus min={1} max={250} value={width} onChange={(e) => setWidth(Number(e.target.value))} data-testid="stroke-width" /> px</div>
+        <label>Color</label><ColorChoice value={choice} onChange={setChoice} custom={custom} onCustom={setCustom} />
+        <label>Location</label>
+        <div className="seg">{(['inside', 'center', 'outside'] as const).map((l) => <button key={l} className={location === l ? 'on' : ''} onClick={() => setLocation(l)}>{l[0]!.toUpperCase() + l.slice(1)}</button>)}</div>
+        <label>Opacity</label><div className="prow" style={{ margin: 0 }}><input type="number" min={1} max={100} value={opacity} onChange={(e) => setOpacity(Math.max(1, Math.min(100, Number(e.target.value))))} /> %</div>
+      </div>
+    </Modal>
+  );
+}
+
 const MODIFY: Record<'modify-expand' | 'modify-contract' | 'modify-feather' | 'modify-border', { title: string; field: string; kind: ed.ModifyKind; def: number; min: number; max: number }> = {
   'modify-expand': { title: 'Expand Selection', field: 'Expand By', kind: 'expand', def: 10, min: 1, max: 500 },
   'modify-contract': { title: 'Contract Selection', field: 'Contract By', kind: 'contract', def: 10, min: 1, max: 500 },
@@ -224,6 +244,7 @@ export function ImageDialogs({ open, onClose }: { open: DialogId; onClose: () =>
     case 'canvas-size': return <CanvasSizeDialog onClose={onClose} />;
     case 'trim': return <TrimDialog onClose={onClose} />;
     case 'fill': return <FillDialog onClose={onClose} />;
+    case 'stroke': return <StrokeDialog onClose={onClose} />;
     case 'modify-expand': case 'modify-contract': case 'modify-feather': case 'modify-border':
       return <ModifyDialog id={open} onClose={onClose} />;
     default: return null;

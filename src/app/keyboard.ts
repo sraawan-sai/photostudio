@@ -37,6 +37,30 @@ export function installKeyboard(): () => void {
     }
     // Move tool: arrows nudge the active layer
     const toolNow = useTools.getState().active;
+    // painting tools: [ ] brush size, Shift+[ ] hardness, 1–9/0 opacity (as in Photoshop)
+    if (!isTyping(e.target) && PAINTING.has(toolNow)) {
+      const t = useTools.getState(), b = t.brush;
+      const sizeStep = (v: number) => (v < 10 ? 1 : v < 50 ? 5 : v < 100 ? 10 : v < 300 ? 25 : 50);
+      if (acc === '[' || acc === ']') {
+        e.preventDefault();
+        const up = acc === ']';
+        t.patch('brush', { size: Math.max(1, Math.min(5000, b.size + (up ? sizeStep(b.size) : -sizeStep(b.size - 1)))) });
+        return;
+      }
+      if (acc === 'Shift+[' || acc === 'Shift+]' || acc === 'Shift+{' || acc === 'Shift+}') {
+        e.preventDefault();
+        const up = acc.endsWith(']') || acc.endsWith('}');
+        t.patch('brush', { hardness: Math.max(0, Math.min(100, b.hardness + (up ? 25 : -25))) });
+        return;
+      }
+      if (/^\d$/.test(acc)) {
+        e.preventDefault();
+        const n = Number(acc);
+        if (toolNow === 'paint-bucket') t.patch('fillOpts', { opacity: n === 0 ? 100 : n * 10 });
+        else t.patch('brush', { opacity: n === 0 ? 100 : n * 10 });
+        return;
+      }
+    }
     if (arrow && !isTyping(e.target) && toolNow.startsWith('marquee')) {
       const doc = activeDocument();
       if (doc?.selection) {
@@ -89,3 +113,5 @@ export const TOOL_KEYS = [...new Set(TOOLS.map((t) => t.key).filter(Boolean))];
 function nudge(dir: string, step: number): [number, number] {
   return dir === 'Left' ? [-step, 0] : dir === 'Right' ? [step, 0] : dir === 'Up' ? [0, -step] : [0, step];
 }
+
+const PAINTING = new Set(['brush', 'pencil', 'eraser', 'clone-stamp', 'gradient', 'paint-bucket']);

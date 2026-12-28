@@ -169,7 +169,7 @@ export function OptionsBar() {
     body = (
       <>
         <Num label="Size:" value={s.brush.size} min={1} max={5000} suffix="px" onChange={(v) => s.patch('brush', { size: v })} />
-        <Num label="Hardness:" value={s.brush.hardness} min={0} max={100} suffix="%" onChange={(v) => s.patch('brush', { hardness: v })} />
+        {tool.id !== 'pencil' && <Num label="Hardness:" value={s.brush.hardness} min={0} max={100} suffix="%" onChange={(v) => s.patch('brush', { hardness: v })} />}
         <label><span>Mode:</span>
           <select value={s.brush.mode} onChange={(e) => s.patch('brush', { mode: e.target.value })}>
             {BLEND_MODES.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
@@ -177,8 +177,19 @@ export function OptionsBar() {
         </label>
         <Num label="Opacity:" value={s.brush.opacity} min={1} max={100} suffix="%" onChange={(v) => s.patch('brush', { opacity: v })} />
         <Num label="Flow:" value={s.brush.flow} min={1} max={100} suffix="%" onChange={(v) => s.patch('brush', { flow: v })} />
-        <Num label="Smoothing:" value={s.brush.smoothing} min={0} max={100} suffix="%" onChange={(v) => s.patch('brush', { smoothing: v })} />
-        <Pending phase={tool.phase} />
+        {tool.id !== 'pencil' && <Num label="Smoothing:" value={s.brush.smoothing} min={0} max={100} suffix="%" onChange={(v) => s.patch('brush', { smoothing: v })} />}
+        {tool.id === 'clone-stamp' && (<>
+          <label title="Keep the same source offset for every stroke (off: each stroke starts again at the source point)"><input type="checkbox" checked={s.cloneOpts.aligned} onChange={(e) => s.patch('cloneOpts', { aligned: e.target.checked })} />Aligned</label>
+          <label><span>Sample:</span>
+            <select value={s.cloneOpts.allLayers ? 'all' : 'current'} onChange={(e) => s.patch('cloneOpts', { allLayers: e.target.value === 'all' })}>
+              <option value="current">Current Layer</option><option value="all">All Layers</option>
+            </select>
+          </label>
+          <span className="muted">Alt-click to set the source</span>
+        </>)}
+        {tool.available
+          ? tool.id !== 'clone-stamp' && <span className="muted">[ ] size · Shift+[ ] hardness · 1–0 opacity · Shift-click: straight line</span>
+          : <Pending phase={tool.phase} />}
       </>
     );
   } else if (g === 'type') {
@@ -221,18 +232,27 @@ export function OptionsBar() {
             {GRADIENT_PRESETS.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
           </select>
         </label>
+        <div className="seg" title="Gradient type">
+          {(['linear', 'radial', 'angle', 'reflected', 'diamond'] as const).map((k) => (
+            <button key={k} className={s.gradientOpts.type === k ? 'on' : ''} onClick={() => s.patch('gradientOpts', { type: k })}>{k[0]!.toUpperCase() + k.slice(1)}</button>
+          ))}
+        </div>
         <Num label="Opacity:" value={s.brush.opacity} min={1} max={100} suffix="%" onChange={(v) => s.patch('brush', { opacity: v })} />
-        <Pending phase={tool.phase} />
+        <label><input type="checkbox" checked={s.gradientOpts.reverse} onChange={(e) => s.patch('gradientOpts', { reverse: e.target.checked })} />Reverse</label>
+        <span className="muted">Drag across the image · Shift: 45° steps</span>
       </>
     );
   } else if (tool.id === 'paint-bucket' || tool.id === 'magic-wand' || tool.id === 'eraser-magic') {
+    const o = s.fillOpts;
     body = (
       <>
+        {tool.id === 'paint-bucket' && <Num label="Opacity:" value={o.opacity} min={1} max={100} suffix="%" onChange={(v) => s.patch('fillOpts', { opacity: v })} />}
         <Num label="Tolerance:" value={s.tolerance} min={0} max={255} onChange={(v) => s.set({ tolerance: v })} />
-        <label><input type="checkbox" defaultChecked />Anti-alias</label>
-        <label><input type="checkbox" defaultChecked />Contiguous</label>
-        <label><input type="checkbox" />All Layers</label>
-        <Pending phase={tool.phase} />
+        <label><input type="checkbox" checked={o.antiAlias} onChange={(e) => s.patch('fillOpts', { antiAlias: e.target.checked })} />Anti-alias</label>
+        <label><input type="checkbox" checked={o.contiguous} onChange={(e) => s.patch('fillOpts', { contiguous: e.target.checked })} />Contiguous</label>
+        <label><input type="checkbox" checked={o.allLayers} onChange={(e) => s.patch('fillOpts', { allLayers: e.target.checked })} />All Layers</label>
+        {tool.id === 'magic-wand' && <span className="muted">Shift: add · Alt: subtract</span>}
+        {!tool.available && <Pending phase={tool.phase} />}
       </>
     );
   } else if (!tool.available) {

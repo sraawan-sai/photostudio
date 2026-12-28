@@ -2,7 +2,7 @@
  * Handlers for the Edit, Image, Layer and Select menu commands that work on pixels:
  * clipboard, fill/clear, crop/trim/rotate, merging and selections.
  */
-import { imageOps, selections, type PSDocument, type LayerPixels, type RGBA, type Rotation, type Selection } from '@engine/index';
+import { imageOps, selections, paint, type PSDocument, type LayerPixels, type RGBA, type Rotation, type Selection } from '@engine/index';
 import { activeDocument } from '../store/documentStore';
 import { useTools } from '../store/toolStore';
 import { useDialogs } from '../store/dialogStore';
@@ -187,4 +187,26 @@ export function modifySelection(kind: ModifyKind, amount: number): void {
   if (!next) status(kind === 'contract' ? 'The selection disappeared: it is narrower than that.' : 'Nothing would be selected.');
   const label = { expand: 'Expand', contract: 'Contract', feather: 'Feather', border: 'Border' }[kind];
   setSelection(next, label);
+}
+
+
+/**
+ * Edit › Stroke: a band of `width` px along the selection edge, inside it, centred on it or
+ * outside it, painted with a colour.
+ */
+export function strokeSelection(width: number, color: RGBA, location: 'inside' | 'center' | 'outside', opacity: number): void {
+  const t = target('Stroke', { editable: true });
+  if (!t) return;
+  const s = t.doc.selection;
+  if (!s) { status('Stroke needs a selection.'); return; }
+  const band = location === 'outside'
+    ? (() => { const o = selections.expand(s, width); return o ? selections.combine(o, s.mask, s.width, s.height, 'subtract') : null; })()
+    : location === 'inside'
+      ? (() => { const i = selections.contract(s, width); return i ? selections.combine(s, i.mask, s.width, s.height, 'subtract') : s; })()
+      : selections.border(s, width);
+  if (!band) { status('Nothing to stroke.'); return; }
+  // the band lies partly outside the selection: paint it without the selection clip
+  const doc = t.doc, keep = doc.selection;
+  doc.selection = null;
+  try { paint.paintMask(doc, t.layer, band.mask, color, opacity, 'Stroke'); } finally { doc.selection = keep; }
 }

@@ -55,7 +55,7 @@ export const TOOLS: ToolDef[] = [
 
   t('object-select', 'Object Selection Tool', 'select-ai', 'W', 'object-select', 12, 'Select an object inside a region'),
   t('quick-select', 'Quick Selection Tool', 'select-ai', 'W', 'quick-select', 8, 'Paint a selection that grows to edges'),
-  t('magic-wand', 'Magic Wand Tool', 'select-ai', 'W', 'magic-wand', 3, 'Select similar colours'),
+  t('magic-wand', 'Magic Wand Tool', 'select-ai', 'W', 'magic-wand', 3, 'Select similar colours', true),
 
   t('crop', 'Crop Tool', 'crop', 'C', 'crop', 3, 'Crop and straighten'),
   t('crop-perspective', 'Perspective Crop Tool', 'crop', 'C', 'crop-perspective', 8, 'Crop while correcting perspective'),
@@ -70,22 +70,22 @@ export const TOOLS: ToolDef[] = [
   t('patch', 'Patch Tool', 'healing', 'J', 'patch', 7, 'Repair a selected area with another'),
   t('red-eye', 'Red Eye Tool', 'healing', 'J', 'red-eye', 7, 'Remove red-eye'),
 
-  t('brush', 'Brush Tool', 'brush', 'B', 'brush', 4, 'Paint with the foreground colour'),
-  t('pencil', 'Pencil Tool', 'brush', 'B', 'pencil', 4, 'Hard-edged, aliased painting'),
+  t('brush', 'Brush Tool', 'brush', 'B', 'brush', 4, 'Paint with the foreground colour', true),
+  t('pencil', 'Pencil Tool', 'brush', 'B', 'pencil', 4, 'Hard-edged, aliased painting', true),
   t('color-replacement', 'Color Replacement Tool', 'brush', 'B', 'color-replacement', 7, 'Replace colours while keeping texture'),
   t('mixer-brush', 'Mixer Brush Tool', 'brush', 'B', 'mixer-brush', 4, 'Simulate wet paint mixing'),
 
-  t('clone-stamp', 'Clone Stamp Tool', 'stamp', 'S', 'clone-stamp', 7, 'Paint with pixels from another area'),
+  t('clone-stamp', 'Clone Stamp Tool', 'stamp', 'S', 'clone-stamp', 7, 'Paint with pixels from another area', true),
   t('pattern-stamp', 'Pattern Stamp Tool', 'stamp', 'S', 'pattern-stamp', 7, 'Paint with a pattern'),
 
   t('history-brush', 'History Brush Tool', 'history-brush', 'Y', 'history-brush', 4, 'Paint from a history state'),
 
-  t('eraser', 'Eraser Tool', 'eraser', 'E', 'eraser', 4, 'Erase pixels'),
+  t('eraser', 'Eraser Tool', 'eraser', 'E', 'eraser', 4, 'Erase pixels', true),
   t('eraser-background', 'Background Eraser Tool', 'eraser', 'E', 'eraser-background', 7, 'Erase sampled colours to transparency'),
   t('eraser-magic', 'Magic Eraser Tool', 'eraser', 'E', 'eraser-magic', 7, 'Erase similar colours with one click'),
 
-  t('gradient', 'Gradient Tool', 'fill', 'G', 'gradient', 4, 'Draw gradients'),
-  t('paint-bucket', 'Paint Bucket Tool', 'fill', 'G', 'paint-bucket', 4, 'Fill similar colours'),
+  t('gradient', 'Gradient Tool', 'fill', 'G', 'gradient', 4, 'Draw gradients', true),
+  t('paint-bucket', 'Paint Bucket Tool', 'fill', 'G', 'paint-bucket', 4, 'Fill similar colours', true),
 
   t('blur', 'Blur Tool', 'focus', undefined, 'blur', 7, 'Locally soften'),
   t('sharpen', 'Sharpen Tool', 'focus', undefined, 'sharpen', 7, 'Locally sharpen'),

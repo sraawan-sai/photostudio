@@ -72,3 +72,13 @@ This uses electron-updater with GitHub Releases. It checks at start-up and every
 - `npm run build`: renderer and Electron bundles.
 - `npm run test:e2e`: Playwright workflows (see `tests/e2e/workspace.spec.ts`).
 - The Electron app was launched headless under Xvfb. The preload API is present, `require` is undefined in the renderer, and documents create and render.
+
+## Painting (Phase 4)
+
+- Brush, Pencil (aliased) and Eraser: dab-based strokes, size/hardness/opacity/flow/smoothing, Brush Settings spacing, roundness, angle and pen pressure (size); one undo step per stroke; selection clips painting; the Eraser paints the background colour on a locked Background.
+- Shift-click draws a straight line from the last stroke; `[` / `]` size, Shift+`[` / `]` hardness, 1–9/0 opacity; brush-size outline cursor.
+- Clone Stamp: Alt-click the source, Aligned, Sample Current/All Layers.
+- Paint Bucket and Magic Wand: tolerance, contiguous, anti-alias, all layers (wand: Shift add, Alt subtract).
+- Gradient tool: linear, radial, angle, reflected, diamond; presets, opacity, reverse, Shift for 45° steps; dithered.
+- Edit › Stroke: width, colour, inside/center/outside, opacity.
+- Not yet: Mixer Brush, History Brush, blend modes while painting (Mode is ignored), brush tip images.

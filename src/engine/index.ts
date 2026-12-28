@@ -13,6 +13,8 @@ export * from './view/units';
 export * from './view/snap';
 export * from './tools/registry';
 export * as xform from './transform/transform';
+export * as paint from './paint/paint';
+export type { BrushTip, StrokeOptions, GradientType, GradientStop } from './paint/paint';
 export type { TransformState } from './transform/transform';
 export * from './shortcuts/keymap';
 export * from './color/color';
