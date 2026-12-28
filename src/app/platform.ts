@@ -6,6 +6,8 @@ export interface DesktopAPI {
   onOpenFiles?(cb: (files: { name: string; path: string; data: Uint8Array }[]) => void): () => void;
   saveAs(name: string, data: Uint8Array): Promise<string | null>;
   write(path: string, data: Uint8Array): Promise<boolean>;
+  /** Opens the PDF in the system viewer; '' on success, else an error message. */
+  openPdfForPrint?(name: string, data: Uint8Array): Promise<string>;
   appInfo(): Promise<{ platform: string; version: string }>;
   setTitle(t: string): void;
   updates?: {

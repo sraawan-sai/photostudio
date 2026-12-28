@@ -8,7 +8,19 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { frameRects, pageSizeMm, fmtMm, type PSDocument } from '@engine/index';
 import { usePrint } from '../../store/printStore';
-import { renderPage } from '../../app/printRender';
+import { renderPage, exportPdfBytes, pdfFromCanvas } from '../../app/printRender';
+import { desktop } from '../../app/platform';
+
+/**
+ * Print through the system PDF viewer: the page becomes an exact-size PDF that opens in the default
+ * viewer (Edge, Acrobat…), whose print dialog has a real preview, printer choice, copies and scaling.
+ * Outside the desktop app (browser dev / tests) it falls back to the browser's own print.
+ */
+async function printAsPdf(name: string, makePdf: () => Promise<Uint8Array>, fallback: () => void): Promise<string> {
+  if (!desktop?.openPdfForPrint) { fallback(); return ''; }
+  const err = await desktop.openPdfForPrint(name, await makePdf());
+  return err ? `Could not open the PDF: ${err}. Install a PDF viewer, or use Export PDF and print that file.` : '';
+}
 
 /** Print a raster on a zero-margin page of the given physical size. */
 function printCanvas(c: HTMLCanvasElement, wMm: number, hMm: number): void {
@@ -30,9 +42,21 @@ function printCanvas(c: HTMLCanvasElement, wMm: number, hMm: number): void {
 }
 
 function PrintSheet({ title, wMm, hMm, url, overlay, options, onPrint, onClose }: {
-  title: string; wMm: number; hMm: number; url: string; overlay?: ReactNode; options?: ReactNode; onPrint(): void; onClose(): void;
+  title: string; wMm: number; hMm: number; url: string; overlay?: ReactNode; options?: ReactNode; onPrint(): Promise<string>; onClose(): void;
 }) {
   const [actual, setActual] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState('');
+  const print = async () => {
+    setBusy(true); setNote('');
+    // let the button show "Preparing…" before the PDF is built
+    await new Promise((r) => setTimeout(r, 30));
+    try {
+      const err = await onPrint();
+      setNote(err || (desktop?.openPdfForPrint ? 'Opened in your PDF viewer — print from there (Ctrl+P). Paper: A4, scale 100% / Actual size.' : ''));
+    } catch (e) { setNote(`Print failed: ${e instanceof Error ? e.message : String(e)}`); }
+    setBusy(false);
+  };
   useEffect(() => {
     const k = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); onClose(); } };
     window.addEventListener('keydown', k, true);
@@ -54,9 +78,9 @@ function PrintSheet({ title, wMm, hMm, url, overlay, options, onPrint, onClose }
         <footer>
           {options}
           <label style={{ display: 'flex', alignItems: 'center', marginRight: 'auto' }} title="Uses the CSS millimetre (96 px/in); physical accuracy depends on your display"><input type="checkbox" checked={actual} onChange={(e) => setActual(e.target.checked)} />Actual size on screen</label>
-          <span className="muted small">Printer: set scaling to 100% / “Actual size”, borderless if available.</span>
+          <span className="muted small" data-testid="print-note" style={{ maxWidth: 340 }}>{note || (desktop?.openPdfForPrint ? 'Print… opens an exact-size PDF in your PDF viewer, with a full print preview.' : 'Printer: set scaling to 100% / “Actual size”, borderless if available.')}</span>
           <button className="btn" onClick={onClose}>Close</button>
-          <button className="btn primary" onClick={onPrint} data-testid="print-btn">Print…</button>
+          <button className="btn primary" onClick={() => void print()} disabled={busy} data-testid="print-btn">{busy ? 'Preparing PDF…' : 'Print…'}</button>
         </footer>
       </div>
     </div>
@@ -73,7 +97,7 @@ export function PrintPreview({ onClose }: { onClose(): void }) {
   return (
     <PrintSheet title={`Print Preview — ${l.paper} ${l.orientation}, ${fmtMm(pg.w)} × ${fmtMm(pg.h)} mm, ${l.dpi} DPI`}
       wMm={pg.w} hMm={pg.h} url={url} onClose={onClose}
-      onPrint={() => printCanvas(renderPage(l, l.dpi), pg.w, pg.h)}
+      onPrint={() => printAsPdf(`Print layout ${l.paper}`,() => exportPdfBytes(l, 'PhotoStudio print layout'), () => printCanvas(renderPage(l, l.dpi), pg.w, pg.h))}
       options={<label style={{ display: 'flex', alignItems: 'center', marginRight: 10 }}><input type="checkbox" checked={showFrames} onChange={(e) => setShowFrames(e.target.checked)} />Show frame outlines (not printed)</label>}
       overlay={showFrames && rects.map((r, i) => (
         <div key={i} style={{ position: 'absolute', left: `${(r.x / pg.w) * 100}%`, top: `${(r.y / pg.h) * 100}%`, width: `${(r.w / pg.w) * 100}%`, height: `${(r.h / pg.h) * 100}%`, outline: '1px dashed #00c8ff', outlineOffset: -1, lineHeight: 1.2 }}>
@@ -145,7 +169,10 @@ export function DocPrintPreview({ doc, onClose }: { doc: PSDocument; onClose(): 
   return (
     <PrintSheet title={`Print — ${doc.name}, ${fmtMm(page.w)} × ${fmtMm(page.h)} mm${fit === 'document' ? `, ${doc.resolution} ppi` : ' (fitted on A4)'}`}
       wMm={page.w} hMm={page.h} url={url} onClose={onClose}
-      onPrint={() => { const p = fit === 'document' ? page : fitOnA4(full, 300); printCanvas(p.canvas, p.w, p.h); }}
+      onPrint={() => {
+        const p = fit === 'document' ? page : fitOnA4(full, 300);
+        return printAsPdf(doc.name, () => pdfFromCanvas(p.canvas, p.w, p.h, doc.name), () => printCanvas(p.canvas, p.w, p.h));
+      }}
       options={(
         <div className="seg" style={{ marginRight: 10 }} title="Paper size">
           <button className={fit === 'document' ? 'on' : ''} onClick={() => setFit('document')} data-testid="print-fit-document">Document size ({fmtMm(size.w)} × {fmtMm(size.h)} mm)</button>

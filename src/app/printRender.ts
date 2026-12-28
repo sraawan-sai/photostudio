@@ -111,3 +111,10 @@ export async function exportPngBytes(l: PrintLayout, dpi: number): Promise<Uint8
   if (!blob) throw new Error('PNG encoding failed (page too large for this device?)');
   return setPngDpi(new Uint8Array(await blob.arrayBuffer()), dpi);
 }
+
+
+/** A one-page PDF holding a raster that fills a page of the given physical size. */
+export async function pdfFromCanvas(c: HTMLCanvasElement, wMm: number, hMm: number, title: string): Promise<Uint8Array> {
+  const data = c.getContext('2d', { willReadFrequently: true })!.getImageData(0, 0, c.width, c.height).data;
+  return buildPdf([{ widthMm: wMm, heightMm: hMm, images: [{ rectMm: { x: 0, y: 0, w: wMm, h: hMm }, width: c.width, height: c.height, pixels: data, channels: 4 }] }], streamDeflate, { title });
+}

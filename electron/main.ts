@@ -4,7 +4,7 @@
  * Node directly: everything goes through the narrow, validated IPC surface below.
  */
 import { app, BrowserWindow, dialog, ipcMain, Menu, screen, shell } from 'electron';
-import { readFile, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, stat, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setupAutoUpdater } from './updater.js';
@@ -162,6 +162,26 @@ ipcMain.handle('fs:write', async (_e, filePath: unknown, data: unknown) => {
   if (!grantedPaths.has(filePath)) throw new Error('Path was not granted by a file dialog');
   await writeFile(filePath, data);
   return true;
+});
+
+/**
+ * Print: save the page as a PDF in a temp folder and open it in the system PDF viewer,
+ * which has a real print preview (printer, copies, scaling). PDFs older than a day are removed.
+ * Returns '' on success, or an error message.
+ */
+ipcMain.handle('print:openPdf', async (_e, name: unknown, data: unknown) => {
+  if (typeof name !== 'string' || !(data instanceof Uint8Array)) throw new Error('Invalid arguments');
+  const dir = path.join(app.getPath('temp'), 'PhotoStudio Print');
+  await mkdir(dir, { recursive: true });
+  const now = Date.now();
+  for (const f of await readdir(dir).catch(() => [] as string[])) {
+    const p = path.join(dir, f);
+    try { if (f.toLowerCase().endsWith('.pdf') && now - (await stat(p)).mtimeMs > 86_400_000) await unlink(p); } catch { /* in use */ }
+  }
+  const base = path.basename(name).replace(/\.[^.]*$/, '').replace(/[^\w\- .()]+/g, '_').slice(0, 80) || 'print';
+  const file = path.join(dir, `${base} ${new Date(now).toISOString().slice(11, 19).replace(/:/g, '')}.pdf`);
+  await writeFile(file, data);
+  return shell.openPath(file);
 });
 
 ipcMain.handle('app:info', () => ({ platform: process.platform, version: app.getVersion() }));

@@ -18,6 +18,8 @@ const api = {
   saveAs: (suggestedName: string, data: Uint8Array): Promise<string | null> =>
     ipcRenderer.invoke('fs:saveAs', suggestedName, data),
   write: (filePath: string, data: Uint8Array): Promise<boolean> => ipcRenderer.invoke('fs:write', filePath, data),
+  /** Open a PDF in the system viewer for printing; resolves to '' or an error message. */
+  openPdfForPrint: (name: string, data: Uint8Array): Promise<string> => ipcRenderer.invoke('print:openPdf', name, data),
   appInfo: (): Promise<{ platform: string; version: string }> => ipcRenderer.invoke('app:info'),
   setTitle: (title: string): void => ipcRenderer.send('win:setTitle', title),
   updates: {
