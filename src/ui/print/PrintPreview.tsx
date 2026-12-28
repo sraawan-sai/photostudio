@@ -9,20 +9,10 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { frameRects, pageSizeMm, fmtMm, type PSDocument } from '@engine/index';
 import { usePrint } from '../../store/printStore';
 import { renderPage, exportPdfBytes, pdfFromCanvas } from '../../app/printRender';
-import { desktop } from '../../app/platform';
+import { desktop, type PrinterEntry } from '../../app/platform';
 
-/**
- * Print through the system PDF viewer: the page becomes an exact-size PDF that opens in the default
- * viewer (Edge, Acrobat…), whose print dialog has a real preview, printer choice, copies and scaling.
- * Outside the desktop app (browser dev / tests) it falls back to the browser's own print.
- */
-async function printAsPdf(name: string, makePdf: () => Promise<Uint8Array>, fallback: () => void): Promise<string> {
-  if (!desktop?.openPdfForPrint) { fallback(); return ''; }
-  const err = await desktop.openPdfForPrint(name, await makePdf());
-  return err ? `Could not open the PDF: ${err}. Install a PDF viewer, or use Export PDF and print that file.` : '';
-}
 
-/** Print a raster on a zero-margin page of the given physical size. */
+/** Browser build (dev / tests): print the raster on a zero-margin page with window.print(). */
 function printCanvas(c: HTMLCanvasElement, wMm: number, hMm: number): void {
   const sheet = document.createElement('div');
   sheet.id = 'print-sheet';
@@ -41,29 +31,76 @@ function printCanvas(c: HTMLCanvasElement, wMm: number, hMm: number): void {
   img.onload = () => { window.print(); setTimeout(cleanup, 1000); };
 }
 
-function PrintSheet({ title, wMm, hMm, url, overlay, options, onPrint, onClose }: {
-  title: string; wMm: number; hMm: number; url: string; overlay?: ReactNode; options?: ReactNode; onPrint(): Promise<string>; onClose(): void;
+const pngBytes = async (c: HTMLCanvasElement): Promise<Uint8Array> => {
+  const blob = await new Promise<Blob | null>((r) => c.toBlob(r, 'image/png'));
+  if (!blob) throw new Error('could not encode the page (too large?)');
+  return new Uint8Array(await blob.arrayBuffer());
+};
+
+/** The printer the list starts on: the Windows default, else the first paper printer. */
+export function pickPrinter(list: PrinterEntry[]): string {
+  return (list.find((p) => p.isDefault) ?? list.find((p) => !p.isVirtual) ?? list[0])?.name ?? '';
+}
+
+interface Page { canvas: HTMLCanvasElement; w: number; h: number }
+
+function PrintSheet({ title, name, wMm, hMm, url, overlay, options, getPage, makePdf, onClose }: {
+  title: string; name: string; wMm: number; hMm: number; url: string; overlay?: ReactNode; options?: ReactNode;
+  /** the page at full print resolution */
+  getPage(): Page;
+  makePdf(): Promise<Uint8Array>;
+  onClose(): void;
 }) {
   const [actual, setActual] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<'' | 'print' | 'pdf'>('');
   const [note, setNote] = useState('');
-  const print = async () => {
-    setBusy(true); setNote('');
-    // let the button show "Preparing…" before the PDF is built
-    await new Promise((r) => setTimeout(r, 30));
-    try {
-      const err = await onPrint();
-      setNote(err || (desktop?.openPdfForPrint ? 'Opened in your PDF viewer — print from there (Ctrl+P). Paper: A4, scale 100% / Actual size.' : ''));
-    } catch (e) { setNote(`Print failed: ${e instanceof Error ? e.message : String(e)}`); }
-    setBusy(false);
-  };
+  const [printers, setPrinters] = useState<PrinterEntry[] | null>(null);
+  const [printer, setPrinter] = useState('');
+  const [copies, setCopies] = useState(1);
+  const direct = !!desktop?.printImage && !!desktop.listPrinters;
+
+  useEffect(() => {
+    if (!direct) return;
+    let live = true;
+    desktop!.listPrinters!().then((list) => { if (live) { setPrinters(list); setPrinter(pickPrinter(list)); } }, () => { if (live) setPrinters([]); });
+    return () => { live = false; };
+  }, [direct]);
+
   useEffect(() => {
     const k = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); onClose(); } };
     window.addEventListener('keydown', k, true);
     return () => window.removeEventListener('keydown', k, true);
   }, [onClose]);
-  const h = 'calc(88vh - 180px)';
-  const bodyH = 'calc(88vh - 150px)';
+
+  const run = async (kind: 'print' | 'pdf') => {
+    setBusy(kind); setNote('');
+    await new Promise((r) => setTimeout(r, 30)); // let the button show its busy label first
+    try {
+      if (kind === 'print') {
+        if (!direct) { const p = getPage(); printCanvas(p.canvas, p.w, p.h); return; }
+        const p = getPage();
+        const err = await desktop!.printImage!({ png: await pngBytes(p.canvas), widthMm: p.w, heightMm: p.h, deviceName: printer, copies });
+        const shown = printers?.find((x) => x.name === printer)?.displayName ?? printer;
+        setNote(err ? `Could not print on ${shown}: ${err}` : `Sent ${copies > 1 ? `${copies} copies` : 'the page'} to ${shown}.`);
+      } else {
+        const err = await desktop!.openPdfForPrint!(name, await makePdf());
+        setNote(err ? `Could not open the PDF: ${err}` : 'Opened as PDF in your PDF viewer.');
+      }
+    } catch (e) { setNote(`Print failed: ${e instanceof Error ? e.message : String(e)}`); }
+    finally { setBusy(''); }
+  };
+
+  const sel = printers?.find((p) => p.name === printer);
+  const onlyVirtual = !!printers && printers.length > 0 && printers.every((p) => p.isVirtual);
+  const hint = !direct ? 'Printer: set scaling to 100% / “Actual size”, borderless if available.'
+    : printers === null ? 'Looking for printers…'
+    : printers.length === 0 ? 'No printers are installed. Add one in Windows Settings › Bluetooth & devices › Printers & scanners.'
+    : onlyVirtual ? 'Only file printers (PDF/XPS/OneNote) are installed — no paper printer. Connect your printer and add it in Windows Settings › Printers & scanners.'
+    : sel?.isVirtual ? `${sel.displayName} saves a file instead of printing on paper.`
+    : `Prints at exact size (${fmtMm(wMm)} × ${fmtMm(hMm)} mm), no margins.`;
+
+  const h = 'calc(88vh - 220px)';
+  const bodyH = 'calc(88vh - 190px)';
   return (
     <div className="modal-bg" onMouseDown={onClose}>
       <div className="modal" style={{ width: actual ? '92vw' : 'auto', maxWidth: '92vw' }} onMouseDown={(e) => e.stopPropagation()} role="dialog" aria-label="Print Preview" data-testid="print-preview">
@@ -75,18 +112,34 @@ function PrintSheet({ title, wMm, hMm, url, overlay, options, onPrint, onClose }
             {overlay}
           </div>
         </div>
+        {direct && (
+          <div className="print-row" style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '8px 14px', borderTop: '1px solid var(--border)', flexWrap: 'wrap' }}>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 6 }}>Printer
+              <select value={printer} onChange={(e) => setPrinter(e.target.value)} disabled={!printers?.length} data-testid="printer-select" style={{ minWidth: 240 }}>
+                {printers === null && <option value="">Looking for printers…</option>}
+                {printers?.length === 0 && <option value="">No printers installed</option>}
+                {printers?.map((p) => <option key={p.name} value={p.name}>{p.displayName}{p.isDefault ? ' (default)' : ''}{p.isVirtual ? ' — saves a file' : ''}</option>)}
+              </select>
+            </label>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 6 }}>Copies
+              <input type="number" min={1} max={99} value={copies} style={{ width: 52 }} data-testid="print-copies"
+                onChange={(e) => setCopies(Math.max(1, Math.min(99, Math.round(Number(e.target.value)) || 1)))} />
+            </label>
+            <span className="muted small" data-testid="print-note" style={{ flex: 1, minWidth: 200 }}>{note || hint}</span>
+          </div>
+        )}
         <footer>
           {options}
           <label style={{ display: 'flex', alignItems: 'center', marginRight: 'auto' }} title="Uses the CSS millimetre (96 px/in); physical accuracy depends on your display"><input type="checkbox" checked={actual} onChange={(e) => setActual(e.target.checked)} />Actual size on screen</label>
-          <span className="muted small" data-testid="print-note" style={{ maxWidth: 340 }}>{note || (desktop?.openPdfForPrint ? 'Print… opens an exact-size PDF in your PDF viewer, with a full print preview.' : 'Printer: set scaling to 100% / “Actual size”, borderless if available.')}</span>
+          {!direct && <span className="muted small" data-testid="print-note">{note || hint}</span>}
           <button className="btn" onClick={onClose}>Close</button>
-          <button className="btn primary" onClick={() => void print()} disabled={busy} data-testid="print-btn">{busy ? 'Preparing PDF…' : 'Print…'}</button>
+          {desktop?.openPdfForPrint && <button className="btn" onClick={() => void run('pdf')} disabled={!!busy} data-testid="print-pdf-btn" title="Open the page as an exact-size PDF in your PDF viewer">{busy === 'pdf' ? 'Preparing PDF…' : 'Open as PDF'}</button>}
+          <button className="btn primary" onClick={() => void run('print')} disabled={!!busy || (direct && !printer)} data-testid="print-btn">{busy === 'print' ? 'Printing…' : 'Print'}</button>
         </footer>
       </div>
     </div>
   );
 }
-
 /** Preview of the A4 Print Layout. */
 export function PrintPreview({ onClose }: { onClose(): void }) {
   const l = usePrint((s) => s.layout);
@@ -96,8 +149,9 @@ export function PrintPreview({ onClose }: { onClose(): void }) {
   const rects = frameRects(l);
   return (
     <PrintSheet title={`Print Preview — ${l.paper} ${l.orientation}, ${fmtMm(pg.w)} × ${fmtMm(pg.h)} mm, ${l.dpi} DPI`}
-      wMm={pg.w} hMm={pg.h} url={url} onClose={onClose}
-      onPrint={() => printAsPdf(`Print layout ${l.paper}`,() => exportPdfBytes(l, 'PhotoStudio print layout'), () => printCanvas(renderPage(l, l.dpi), pg.w, pg.h))}
+      name={`Print layout ${l.paper}`} wMm={pg.w} hMm={pg.h} url={url} onClose={onClose}
+      getPage={() => ({ canvas: renderPage(l, l.dpi), w: pg.w, h: pg.h })}
+      makePdf={() => exportPdfBytes(l, 'PhotoStudio print layout')}
       options={<label style={{ display: 'flex', alignItems: 'center', marginRight: 10 }}><input type="checkbox" checked={showFrames} onChange={(e) => setShowFrames(e.target.checked)} />Show frame outlines (not printed)</label>}
       overlay={showFrames && rects.map((r, i) => (
         <div key={i} style={{ position: 'absolute', left: `${(r.x / pg.w) * 100}%`, top: `${(r.y / pg.h) * 100}%`, width: `${(r.w / pg.w) * 100}%`, height: `${(r.h / pg.h) * 100}%`, outline: '1px dashed #00c8ff', outlineOffset: -1, lineHeight: 1.2 }}>
@@ -168,11 +222,9 @@ export function DocPrintPreview({ doc, onClose }: { doc: PSDocument; onClose(): 
   const size = docSizeMm(doc);
   return (
     <PrintSheet title={`Print — ${doc.name}, ${fmtMm(page.w)} × ${fmtMm(page.h)} mm${fit === 'document' ? `, ${doc.resolution} ppi` : ' (fitted on A4)'}`}
-      wMm={page.w} hMm={page.h} url={url} onClose={onClose}
-      onPrint={() => {
-        const p = fit === 'document' ? page : fitOnA4(full, 300);
-        return printAsPdf(doc.name, () => pdfFromCanvas(p.canvas, p.w, p.h, doc.name), () => printCanvas(p.canvas, p.w, p.h));
-      }}
+      name={doc.name} wMm={page.w} hMm={page.h} url={url} onClose={onClose}
+      getPage={() => (fit === 'document' ? page : fitOnA4(full, 300))}
+      makePdf={() => { const p = fit === 'document' ? page : fitOnA4(full, 300); return pdfFromCanvas(p.canvas, p.w, p.h, doc.name); }}
       options={(
         <div className="seg" style={{ marginRight: 10 }} title="Paper size">
           <button className={fit === 'document' ? 'on' : ''} onClick={() => setFit('document')} data-testid="print-fit-document">Document size ({fmtMm(size.w)} × {fmtMm(size.h)} mm)</button>

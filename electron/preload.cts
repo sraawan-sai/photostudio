@@ -20,6 +20,10 @@ const api = {
   write: (filePath: string, data: Uint8Array): Promise<boolean> => ipcRenderer.invoke('fs:write', filePath, data),
   /** Open a PDF in the system viewer for printing; resolves to '' or an error message. */
   openPdfForPrint: (name: string, data: Uint8Array): Promise<string> => ipcRenderer.invoke('print:openPdf', name, data),
+  /** Installed printers; isDefault is the Windows default, isVirtual = makes files (PDF/XPS/OneNote/fax). */
+  listPrinters: (): Promise<{ name: string; displayName: string; isDefault: boolean; isVirtual: boolean }[]> => ipcRenderer.invoke('print:printers'),
+  /** Print a PNG page straight to a printer at its exact size; resolves to '' or an error message. */
+  printImage: (args: { png: Uint8Array; widthMm: number; heightMm: number; deviceName: string; copies: number }): Promise<string> => ipcRenderer.invoke('print:image', args),
   appInfo: (): Promise<{ platform: string; version: string }> => ipcRenderer.invoke('app:info'),
   setTitle: (title: string): void => ipcRenderer.send('win:setTitle', title),
   updates: {

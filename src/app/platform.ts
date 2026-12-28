@@ -1,3 +1,5 @@
+export interface PrinterEntry { name: string; displayName: string; isDefault: boolean; isVirtual: boolean }
+
 /** Bridge to the Electron preload API, with browser fallbacks so the UI also runs in a plain browser (dev + e2e). */
 export interface DesktopAPI {
   isDesktop: true;
@@ -8,6 +10,8 @@ export interface DesktopAPI {
   write(path: string, data: Uint8Array): Promise<boolean>;
   /** Opens the PDF in the system viewer; '' on success, else an error message. */
   openPdfForPrint?(name: string, data: Uint8Array): Promise<string>;
+  listPrinters?(): Promise<PrinterEntry[]>;
+  printImage?(args: { png: Uint8Array; widthMm: number; heightMm: number; deviceName: string; copies: number }): Promise<string>;
   appInfo(): Promise<{ platform: string; version: string }>;
   setTitle(t: string): void;
   updates?: {

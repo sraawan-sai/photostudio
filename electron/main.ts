@@ -6,7 +6,8 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, screen, shell } from 'electron';
 import { mkdir, readdir, readFile, stat, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { execFile } from 'node:child_process';
 import { setupAutoUpdater } from './updater.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -182,6 +183,62 @@ ipcMain.handle('print:openPdf', async (_e, name: unknown, data: unknown) => {
   const file = path.join(dir, `${base} ${new Date(now).toISOString().slice(11, 19).replace(/:/g, '')}.pdf`);
   await writeFile(file, data);
   return shell.openPath(file);
+});
+
+/** Windows keeps the default printer as "Name,winspool,Port" in HKCU\...\Windows\Device. */
+function windowsDefaultPrinter(): Promise<string | null> {
+  if (process.platform !== 'win32') return Promise.resolve(null);
+  return new Promise((resolve) => {
+    execFile('reg', ['query', 'HKCU\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Windows', '/v', 'Device'], { windowsHide: true, timeout: 3000 }, (err, out) => {
+      if (err) { resolve(null); return; }
+      const m = /Device\s+REG_SZ\s+([^\r\n]+)/.exec(out);
+      resolve(m ? m[1]!.split(',')[0]!.trim() || null : null);
+    });
+  });
+}
+
+/** Printers that only make files (PDF, XPS, OneNote, fax), not paper. */
+const VIRTUAL_PRINTER = /pdf|xps|onenote|fax|document writer|send to/i;
+
+ipcMain.handle('print:printers', async (e) => {
+  const [list, def] = await Promise.all([e.sender.getPrintersAsync(), windowsDefaultPrinter()]);
+  return list.map((p) => ({ name: p.name, displayName: p.displayName || p.name, isDefault: p.name === def, isVirtual: VIRTUAL_PRINTER.test(p.name) }));
+});
+
+/**
+ * Print a page image straight to a printer: a hidden window shows the image at the paper's exact
+ * size with zero margins, and prints it silently to `deviceName`. Resolves to '' or an error message.
+ */
+ipcMain.handle('print:image', async (_e, args: unknown) => {
+  const a = args as { png?: unknown; widthMm?: unknown; heightMm?: unknown; deviceName?: unknown; copies?: unknown };
+  if (!(a.png instanceof Uint8Array) || typeof a.widthMm !== 'number' || typeof a.heightMm !== 'number' || typeof a.deviceName !== 'string') throw new Error('Invalid arguments');
+  const w = a.widthMm, h = a.heightMm, copies = Math.max(1, Math.min(99, Math.round(Number(a.copies) || 1)));
+  const dir = path.join(app.getPath('temp'), 'PhotoStudio Print');
+  await mkdir(dir, { recursive: true });
+  const id = `page-${Date.now()}`;
+  const img = path.join(dir, `${id}.png`), html = path.join(dir, `${id}.html`);
+  await writeFile(img, a.png);
+  await writeFile(html, `<!doctype html><meta charset="utf-8"><style>@page{size:${w}mm ${h}mm;margin:0}html,body{margin:0;padding:0}img{display:block;width:${w}mm;height:${h}mm}</style><img src="${pathToFileURL(img).href}">`);
+  const win = new BrowserWindow({ show: false, webPreferences: { sandbox: true, contextIsolation: true, javascript: true } });
+  try {
+    await win.loadFile(html);
+    // wait for the image to be decoded before printing
+    await win.webContents.executeJavaScript('document.images[0].decode().then(() => true, () => false)');
+    const landscape = w > h;
+    const near = (x: number, y: number) => Math.abs(x - y) < 1;
+    const a4 = (near(w, 210) && near(h, 297)) || (near(w, 297) && near(h, 210));
+    const err = await new Promise<string>((resolve) => {
+      win.webContents.print({
+        silent: true, deviceName: a.deviceName as string, copies, printBackground: true, landscape,
+        margins: { marginType: 'none' },
+        pageSize: a4 ? 'A4' : { width: Math.round(Math.min(w, h) * 1000), height: Math.round(Math.max(w, h) * 1000) },
+      }, (ok, reason) => resolve(ok ? '' : reason || 'printing failed'));
+    });
+    return err;
+  } finally {
+    win.destroy();
+    for (const f of [img, html]) await unlink(f).catch(() => undefined);
+  }
 });
 
 ipcMain.handle('app:info', () => ({ platform: process.platform, version: app.getVersion() }));
