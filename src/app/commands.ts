@@ -188,7 +188,11 @@ export const COMMANDS: Command[] = [
   { id: 'file.exportAs', label: 'Export As…', menu: 'File', submenu: 'Export', key: 'Mod+Alt+Shift+W', phase: 9 },
   { id: 'file.automateBatch', label: 'Batch…', menu: 'File', submenu: 'Automate', phase: 13 },
   { id: 'file.printLayout', label: 'Print Layout Workspace', menu: 'File', sep: true, checked: () => usePrint.getState().mode === 'print', run: () => usePrint.getState().setMode(usePrint.getState().mode === 'print' ? 'edit' : 'print') },
-  { id: 'file.print', label: 'Print Preview…', menu: 'File', key: 'Mod+P', run: () => { usePrint.getState().setMode('print'); usePrint.getState().setPreview(true); } },
+  { id: 'file.print', label: 'Print Preview…', menu: 'File', key: 'Mod+P', run: () => {
+    // in the editor, print the open document; in the Print Layout workspace (or with nothing open), the layout
+    if (usePrint.getState().mode !== 'print' && activeDocument()) { useDialogs.getState().show('doc-print'); return; }
+    usePrint.getState().setMode('print'); usePrint.getState().setPreview(true);
+  } },
 
   // Edit
   { id: 'edit.undo', label: 'Undo', menu: 'Edit', key: 'Mod+Z', needsDoc: true, enabled: () => !!activeDocument()?.history.canUndo, run: withDoc((d) => d.history.undo()) },
