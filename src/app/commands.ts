@@ -16,6 +16,7 @@ import { usePrint } from '../store/printStore';
 import { checkForUpdates } from './updates';
 import { createA4Layout } from '@engine/index';
 import { useTransform } from '../store/transformStore';
+import * as ed from './editCommands';
 
 export type MenuName = 'File' | 'Edit' | 'Image' | 'Layer' | 'Type' | 'Select' | 'Filter' | 'View' | 'Window' | 'Help' | 'Tools';
 
@@ -43,6 +44,8 @@ const withVp = (fn: (vp: NonNullable<ReturnType<typeof getViewport>>) => void) =
 };
 const withDoc = (fn: (d: PSDocument) => void) => () => { const d = activeDocument(); if (d) fn(d); };
 const status = (m: string) => useInfo.getState().set({ message: m });
+const hasSel = () => !!activeDocument()?.selection;
+const dlg = (id: Parameters<ReturnType<typeof useDialogs.getState>['show']>[0]) => () => useDialogs.getState().show(id);
 
 export async function openImages(asLayers = false): Promise<void> {
   await openFiles(await pickImageFiles(), asLayers);
@@ -191,10 +194,16 @@ export const COMMANDS: Command[] = [
   { id: 'edit.undo', label: 'Undo', menu: 'Edit', key: 'Mod+Z', needsDoc: true, enabled: () => !!activeDocument()?.history.canUndo, run: withDoc((d) => d.history.undo()) },
   { id: 'edit.redo', label: 'Redo', menu: 'Edit', key: 'Mod+Shift+Z', needsDoc: true, enabled: () => !!activeDocument()?.history.canRedo, run: withDoc((d) => d.history.redo()) },
   { id: 'edit.stepBack', label: 'Step Backward', menu: 'Edit', key: 'Mod+Alt+Z', needsDoc: true, run: withDoc((d) => d.history.undo()) },
-  { id: 'edit.cut', label: 'Cut', menu: 'Edit', key: 'Mod+X', sep: true, phase: 3 },
-  { id: 'edit.copy', label: 'Copy', menu: 'Edit', key: 'Mod+C', phase: 3 },
-  { id: 'edit.paste', label: 'Paste', menu: 'Edit', key: 'Mod+V', phase: 3 },
-  { id: 'edit.fill', label: 'Fill…', menu: 'Edit', key: 'Shift+F5', sep: true, phase: 4 },
+  { id: 'edit.cut', label: 'Cut', menu: 'Edit', key: 'Mod+X', sep: true, needsDoc: true, enabled: hasSel, run: ed.cut },
+  { id: 'edit.copy', label: 'Copy', menu: 'Edit', key: 'Mod+C', needsDoc: true, run: () => ed.copy() },
+  { id: 'edit.copyMerged', label: 'Copy Merged', menu: 'Edit', key: 'Mod+Shift+C', needsDoc: true, run: () => ed.copy(true) },
+  { id: 'edit.paste', label: 'Paste', menu: 'Edit', key: 'Mod+V', needsDoc: true, run: () => ed.paste() },
+  { id: 'edit.pasteInPlace', label: 'Paste in Place', menu: 'Edit', key: 'Mod+Shift+V', needsDoc: true, run: () => ed.paste(true) },
+  { id: 'edit.clear', label: 'Clear', menu: 'Edit', key: 'Delete', needsDoc: true, enabled: hasSel, run: ed.clear },
+  { id: 'edit.clearBackspace', label: 'Clear (Backspace)', menu: 'Tools', key: 'Backspace', needsDoc: true, run: ed.clear },
+  { id: 'edit.fill', label: 'Fill…', menu: 'Edit', key: 'Shift+F5', sep: true, needsDoc: true, run: dlg('fill') },
+  { id: 'edit.fillForeground', label: 'Fill with Foreground Color', menu: 'Tools', key: 'Alt+Backspace', needsDoc: true, run: () => ed.fill(ed.fgColor(), 1, false, 'Fill') },
+  { id: 'edit.fillBackground', label: 'Fill with Background Color', menu: 'Tools', key: 'Mod+Backspace', needsDoc: true, run: () => ed.fill(ed.bgColor(), 1, false, 'Fill') },
   { id: 'edit.stroke', label: 'Stroke…', menu: 'Edit', phase: 4 },
   { id: 'edit.freeTransform', label: 'Free Transform', menu: 'Edit', key: 'Mod+T', sep: true, needsDoc: true, run: freeTransform },
   { id: 'edit.contentAwareScale', label: 'Content-Aware Scale', menu: 'Edit', key: 'Mod+Alt+Shift+C', phase: 9 },
@@ -205,15 +214,20 @@ export const COMMANDS: Command[] = [
   { id: 'image.mode', label: 'Mode', menu: 'Image', phase: 10 },
   { id: 'image.adjustments', label: 'Adjustments', menu: 'Image', phase: 7 },
   { id: 'image.autoTone', label: 'Auto Tone', menu: 'Image', key: 'Mod+Shift+L', sep: true, phase: 7 },
-  { id: 'image.imageSize', label: 'Image Size…', menu: 'Image', key: 'Mod+Alt+I', sep: true, phase: 2 },
-  { id: 'image.canvasSize', label: 'Canvas Size…', menu: 'Image', key: 'Mod+Alt+C', phase: 2 },
-  { id: 'image.rotation', label: 'Image Rotation', menu: 'Image', phase: 3 },
-  { id: 'image.crop', label: 'Crop', menu: 'Image', phase: 3 },
-  { id: 'image.trim', label: 'Trim…', menu: 'Image', phase: 3 },
+  { id: 'image.imageSize', label: 'Image Size…', menu: 'Image', key: 'Mod+Alt+I', sep: true, needsDoc: true, run: dlg('image-size') },
+  { id: 'image.canvasSize', label: 'Canvas Size…', menu: 'Image', key: 'Mod+Alt+C', needsDoc: true, run: dlg('canvas-size') },
+  { id: 'image.rotate180', label: '180°', menu: 'Image', submenu: 'Image Rotation', needsDoc: true, run: () => ed.rotate('180') },
+  { id: 'image.rotateCW', label: '90° Clockwise', menu: 'Image', submenu: 'Image Rotation', needsDoc: true, run: () => ed.rotate('cw') },
+  { id: 'image.rotateCCW', label: '90° Counter Clockwise', menu: 'Image', submenu: 'Image Rotation', needsDoc: true, run: () => ed.rotate('ccw') },
+  { id: 'image.flipH', label: 'Flip Canvas Horizontal', menu: 'Image', submenu: 'Image Rotation', sep: true, needsDoc: true, run: () => ed.rotate('flip-h') },
+  { id: 'image.flipV', label: 'Flip Canvas Vertical', menu: 'Image', submenu: 'Image Rotation', needsDoc: true, run: () => ed.rotate('flip-v') },
+  { id: 'image.crop', label: 'Crop', menu: 'Image', needsDoc: true, enabled: hasSel, run: ed.cropToSelection },
+  { id: 'image.trim', label: 'Trim…', menu: 'Image', needsDoc: true, run: dlg('trim') },
 
   // Layer
   { id: 'layer.new', label: 'New Layer', menu: 'Layer', key: 'Mod+Shift+N', needsDoc: true, run: withDoc((d) => docCommands.addLayer(d)) },
-  { id: 'layer.duplicate', label: 'Duplicate Layer', menu: 'Layer', key: 'Mod+J', needsDoc: true, run: withDoc((d) => d.activeLayerId && docCommands.duplicateLayer(d, d.activeLayerId)) },
+  { id: 'layer.duplicate', label: 'Duplicate Layer', menu: 'Layer', key: 'Mod+J', needsDoc: true, run: () => ed.duplicateOrViaCopy(docCommands.duplicateLayer) },
+  { id: 'layer.viaCut', label: 'Layer via Cut', menu: 'Layer', key: 'Mod+Shift+J', needsDoc: true, enabled: hasSel, run: ed.layerViaCut },
   { id: 'layer.delete', label: 'Delete Layer', menu: 'Layer', needsDoc: true, enabled: () => (activeDocument()?.layers.length ?? 0) > 1, run: withDoc((d) => d.activeLayerId && docCommands.deleteLayer(d, d.activeLayerId)) },
   { id: 'layer.style', label: 'Layer Style', menu: 'Layer', sep: true, phase: 6 },
   { id: 'layer.newAdjustment', label: 'New Adjustment Layer', menu: 'Layer', phase: 7 },
@@ -225,8 +239,9 @@ export const COMMANDS: Command[] = [
   { id: 'layer.backward', label: 'Send Backward', menu: 'Layer', submenu: 'Arrange', key: 'Mod+[', needsDoc: true, run: withDoc((d) => { const i = d.layers.findIndex((l) => l.id === d.activeLayerId); if (i > 0) docCommands.moveLayer(d, d.activeLayerId!, i - 1); }) },
   { id: 'layer.front', label: 'Bring to Front', menu: 'Layer', submenu: 'Arrange', key: 'Mod+Shift+]', needsDoc: true, run: withDoc((d) => d.activeLayerId && docCommands.moveLayer(d, d.activeLayerId, d.layers.length - 1)) },
   { id: 'layer.back', label: 'Send to Back', menu: 'Layer', submenu: 'Arrange', key: 'Mod+Shift+[', needsDoc: true, run: withDoc((d) => d.activeLayerId && docCommands.moveLayer(d, d.activeLayerId, 0)) },
-  { id: 'layer.mergeDown', label: 'Merge Down', menu: 'Layer', key: 'Mod+E', sep: true, phase: 2 },
-  { id: 'layer.flatten', label: 'Flatten Image', menu: 'Layer', phase: 2 },
+  { id: 'layer.mergeDown', label: 'Merge Down', menu: 'Layer', key: 'Mod+E', sep: true, needsDoc: true, run: ed.mergeDown },
+  { id: 'layer.mergeVisible', label: 'Merge Visible', menu: 'Layer', key: 'Mod+Shift+E', needsDoc: true, run: ed.mergeVisible },
+  { id: 'layer.flatten', label: 'Flatten Image', menu: 'Layer', needsDoc: true, run: ed.flatten },
 
   // Type
   { id: 'type.panels', label: 'Panels', menu: 'Type', submenu: 'Panels', run: () => W().showPanel('character') },
@@ -235,13 +250,17 @@ export const COMMANDS: Command[] = [
   { id: 'type.rasterize', label: 'Rasterize Type Layer', menu: 'Type', phase: 5 },
 
   // Select
-  { id: 'select.all', label: 'All', menu: 'Select', key: 'Mod+A', phase: 3 },
-  { id: 'select.deselect', label: 'Deselect', menu: 'Select', key: 'Mod+D', phase: 3 },
-  { id: 'select.inverse', label: 'Inverse', menu: 'Select', key: 'Mod+Shift+I', phase: 3 },
+  { id: 'select.all', label: 'All', menu: 'Select', key: 'Mod+A', needsDoc: true, run: ed.selectAll },
+  { id: 'select.deselect', label: 'Deselect', menu: 'Select', key: 'Mod+D', needsDoc: true, enabled: hasSel, run: ed.deselect },
+  { id: 'select.reselect', label: 'Reselect', menu: 'Select', key: 'Mod+Shift+D', needsDoc: true, enabled: () => !!activeDocument()?.lastSelection, run: ed.reselect },
+  { id: 'select.inverse', label: 'Inverse', menu: 'Select', key: 'Mod+Shift+I', needsDoc: true, enabled: hasSel, run: ed.inverse },
   { id: 'select.colorRange', label: 'Color Range…', menu: 'Select', sep: true, phase: 8 },
   { id: 'select.subject', label: 'Subject', menu: 'Select', phase: 12 },
   { id: 'select.mask', label: 'Select and Mask…', menu: 'Select', key: 'Mod+Alt+R', phase: 8 },
-  { id: 'select.modify', label: 'Modify', menu: 'Select', phase: 3 },
+  { id: 'select.border', label: 'Border…', menu: 'Select', submenu: 'Modify', needsDoc: true, enabled: hasSel, run: dlg('modify-border') },
+  { id: 'select.expand', label: 'Expand…', menu: 'Select', submenu: 'Modify', needsDoc: true, enabled: hasSel, run: dlg('modify-expand') },
+  { id: 'select.contract', label: 'Contract…', menu: 'Select', submenu: 'Modify', needsDoc: true, enabled: hasSel, run: dlg('modify-contract') },
+  { id: 'select.feather', label: 'Feather…', menu: 'Select', submenu: 'Modify', key: 'Shift+F6', needsDoc: true, enabled: hasSel, run: dlg('modify-feather') },
   { id: 'select.save', label: 'Save Selection…', menu: 'Select', sep: true, phase: 8 },
 
   // Filter

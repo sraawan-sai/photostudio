@@ -11,6 +11,11 @@ import { Emitter } from '../util/Emitter';
 import { uid } from '../util/id';
 import type { BlendMode, DocumentSpec, Guide } from './types';
 import { History } from '../history/History';
+import type { Selection } from './selection';
+
+let revisionCounter = 0;
+/** Globally increasing revision numbers, so a restored layer never reuses a number a cache has seen. */
+export function nextRevision(): number { return ++revisionCounter; }
 
 export interface RasterLayer {
   id: string;
@@ -61,8 +66,9 @@ export class PSDocument {
   readonly events = new Emitter<DocEvents>();
   readonly history = new History();
   name: string;
-  readonly width: number;
-  readonly height: number;
+  /** canvas size in px; changes only through history (Image Size, Canvas Size, Crop, Rotate) */
+  width: number;
+  height: number;
   resolution: number;
   colorMode: DocumentSpec['colorMode'];
   bitDepth: DocumentSpec['bitDepth'];
@@ -72,6 +78,10 @@ export class PSDocument {
   layers: Layer[] = []; // bottom → top
   activeLayerId: string | null = null;
   guides: Guide[] = [];
+  /** current pixel selection (null = none); replaced, never mutated */
+  selection: Selection | null = null;
+  /** last selection before Deselect, for Select › Reselect */
+  lastSelection: Selection | null = null;
 
   private compositeCache: Uint8ClampedArray | null = null;
 
@@ -132,7 +142,7 @@ export class PSDocument {
 
   invalidate(layerId: string): void {
     const l = this.getLayer(layerId);
-    if (l) l.revision += 1;
+    if (l) l.revision = nextRevision();
     this.compositeCache = null;
     this.events.emit('pixels', { layerId });
     this.touch('pixels', true);

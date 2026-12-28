@@ -36,7 +36,7 @@ export const useDocuments = create<DocumentState>((set, get) => ({
     unsubs.set(doc.id, doc.events.on('changed', () => {
       set((s) => ({
         rev: s.rev + 1,
-        docs: s.docs.map((d) => (d.id === doc.id ? { ...d, name: doc.name, dirty: doc.dirty } : d)),
+        docs: s.docs.map((d) => (d.id === doc.id ? { ...d, name: doc.name, dirty: doc.dirty, width: doc.width, height: doc.height } : d)),
       }));
     }));
     set((s) => ({

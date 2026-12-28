@@ -8,7 +8,14 @@ import { Viewport } from '../view/Viewport';
 const docs = new Map<string, { doc: PSDocument; viewport: Viewport }>();
 
 export function registerDocument(doc: PSDocument): void {
-  docs.set(doc.id, { doc, viewport: new Viewport(doc.width, doc.height) });
+  const viewport = new Viewport(doc.width, doc.height);
+  docs.set(doc.id, { doc, viewport });
+  // Image Size, Canvas Size, Crop and Rotate change the canvas: re-fit the view
+  doc.events.on('changed', ({ reason }) => {
+    if (reason !== 'size' || (viewport.docWidth === doc.width && viewport.docHeight === doc.height)) return;
+    viewport.docWidth = doc.width; viewport.docHeight = doc.height;
+    viewport.fitOnScreen();
+  });
 }
 export function getDocument(id: string | null | undefined): PSDocument | undefined {
   return id ? docs.get(id)?.doc : undefined;

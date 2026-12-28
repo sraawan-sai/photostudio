@@ -25,6 +25,14 @@
 - **Free Transform (Ctrl+T, Edit › Free Transform).** Box with 8 handles on the layer's content. Corners scale in proportion (Shift: free, Alt: from the centre), edges scale one axis, dragging past the opposite side flips, inside moves, outside rotates (Shift: 15° steps). The options bar shows X/Y, W/H %, the result size in px and the angle, all editable, plus Flip H/V and Reset. Enter or ✓ applies, Esc, Ctrl+Z or ✕ cancels. Applying resamples once (bilinear, premultiplied, so no dark fringes); a whole-pixel move is copied exactly.
 - Layers have their own bounds (no longer full-document buffers), so placed images, PSD layers and transformed layers take only the memory their size needs.
 
+## Selections, clipboard and Image/Layer commands (Phases 2–4, first slice)
+- **Marquee tools (M).** Rectangular, Elliptical (anti-aliased), Single Row and Single Column. New/Add/Subtract/Intersect from the options bar, or Shift (add), Alt (subtract), Shift+Alt (intersect) at the start of the drag; Shift pressed later draws a square/circle, Alt draws from the centre. Styles: Normal, Fixed Ratio and Fixed Size (W × H px). Feather. Click to deselect; drag inside the selection (or use the arrows) to move only the outline. Marching ants.
+- **Select menu.** All (Ctrl+A), Deselect (Ctrl+D), Reselect (Shift+Ctrl+D), Inverse (Shift+Ctrl+I), Modify › Border / Expand / Contract / Feather (Shift+F6). Every selection change is a history step.
+- **Move tool with a selection** moves the selected pixels (Alt-drag moves a copy); arrows nudge them. On the Background layer the hole is filled with the background colour, as in Photoshop.
+- **Edit menu.** Cut, Copy, Copy Merged (Shift+Ctrl+C), Paste (centred, or in place when copied from this app), Paste in Place (Shift+Ctrl+V), Clear (Delete/Backspace), Fill… (Shift+F5: foreground, background, colour, black, 50% grey, white; opacity; preserve transparency), Alt+Backspace / Ctrl+Backspace fill with the foreground / background colour. Copies also go to the system clipboard as PNG; images copied in other apps paste as a new layer.
+- **Image menu.** Image Size (px, %, mm, cm, in; constrain proportions; resample on/off; area-averaging when shrinking, premultiplied so edges stay clean), Canvas Size (units, relative, 9-point anchor, extension colour), Image Rotation (180°, 90° CW/CCW, flip horizontal/vertical, lossless, guides follow), Crop (to the selection), Trim (transparent pixels or a corner colour, per side).
+- **Layer menu.** Layer via Copy (Ctrl+J with a selection) and Layer via Cut (Shift+Ctrl+J), Merge Down (Ctrl+E), Merge Visible (Shift+Ctrl+E), Flatten Image (onto white; hidden layers discarded).
+
 ## A4 Print Layout (Phase 1, mandatory)
 Open it from the Home screen, **File › New A4 Print Layout** (Ctrl/⌘+Alt+P) or **Window › Workspace › Print Layout (A4)**.
 - **Page.** A4 portrait (210 × 297 mm) or landscape (297 × 210 mm). A3, A5 and Letter are also available.

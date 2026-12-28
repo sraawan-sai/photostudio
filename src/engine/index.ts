@@ -1,6 +1,11 @@
 export * from './document/types';
 export * from './document/Document';
 export * as docCommands from './document/commands';
+export * as imageOps from './document/imageOps';
+export * as selections from './document/selection';
+export type { Selection, SelectionMode } from './document/selection';
+export type { RGBA, Rotation, TrimBasis } from './document/imageOps';
+export type { LayerPixels } from './document/commands';
 export * from './document/registry';
 export * from './history/History';
 export * from './view/Viewport';

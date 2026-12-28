@@ -22,6 +22,11 @@ export interface RenderOptions {
   activeGuideId?: string | null;
   /** Free Transform preview: draw this layer's `clip` rectangle through `matrix` (document → document). */
   transform?: { layerId: string; matrix: [number, number, number, number, number, number]; clip: { x: number; y: number; width: number; height: number } } | null;
+  /**
+   * Moving selected pixels: draw `base` (the layer with the selection cut out) in place of the
+   * layer, then `piece` at (x, y), both at the layer's place in the stack.
+   */
+  floating?: { layerId: string; base: CanvasImageSource; baseX: number; baseY: number; piece: CanvasImageSource; x: number; y: number } | null;
 }
 
 type AnyCanvas = HTMLCanvasElement | OffscreenCanvas;
@@ -117,6 +122,10 @@ export class CanvasRenderer {
         ctx.imageSmoothingEnabled = true;
         ctx.drawImage(this.layerCanvas(doc, layer) as CanvasImageSource, layer.x, layer.y);
         ctx.restore();
+      } else if (opt.floating?.layerId === layer.id) {
+        const f = opt.floating;
+        ctx.drawImage(f.base, f.baseX, f.baseY);
+        ctx.drawImage(f.piece, f.x, f.y);
       } else {
         ctx.drawImage(this.layerCanvas(doc, layer) as CanvasImageSource, layer.x, layer.y);
       }

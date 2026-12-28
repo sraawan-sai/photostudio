@@ -44,10 +44,10 @@ export const TOOLS: ToolDef[] = [
   t('move', 'Move Tool', 'move', 'V', 'move', 3, 'Move layers and selections', true),
   t('artboard', 'Artboard Tool', 'move', 'V', 'artboard', 11, 'Create and resize artboards'),
 
-  t('marquee-rect', 'Rectangular Marquee Tool', 'marquee', 'M', 'marquee-rect', 3, 'Rectangular selections'),
-  t('marquee-ellipse', 'Elliptical Marquee Tool', 'marquee', 'M', 'marquee-ellipse', 3, 'Elliptical selections'),
-  t('marquee-row', 'Single Row Marquee Tool', 'marquee', undefined, 'marquee-row', 3, '1-pixel-tall row selection'),
-  t('marquee-col', 'Single Column Marquee Tool', 'marquee', undefined, 'marquee-col', 3, '1-pixel-wide column selection'),
+  t('marquee-rect', 'Rectangular Marquee Tool', 'marquee', 'M', 'marquee-rect', 3, 'Rectangular selections', true),
+  t('marquee-ellipse', 'Elliptical Marquee Tool', 'marquee', 'M', 'marquee-ellipse', 3, 'Elliptical selections', true),
+  t('marquee-row', 'Single Row Marquee Tool', 'marquee', undefined, 'marquee-row', 3, '1-pixel-tall row selection', true),
+  t('marquee-col', 'Single Column Marquee Tool', 'marquee', undefined, 'marquee-col', 3, '1-pixel-wide column selection', true),
 
   t('lasso', 'Lasso Tool', 'lasso', 'L', 'lasso', 3, 'Freehand selections'),
   t('lasso-poly', 'Polygonal Lasso Tool', 'lasso', 'L', 'lasso-poly', 3, 'Straight-edged selections'),

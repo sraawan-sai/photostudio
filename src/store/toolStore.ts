@@ -17,7 +17,7 @@ interface ToolState {
   background: RGB;
   zoomScrubby: boolean;
   eyedropperSample: 'point' | '3x3' | '5x5';
-  marquee: { feather: number; antiAlias: boolean; style: 'normal' | 'fixed-ratio' | 'fixed-size'; mode: 'new' | 'add' | 'subtract' | 'intersect' };
+  marquee: { feather: number; antiAlias: boolean; style: 'normal' | 'fixed-ratio' | 'fixed-size'; mode: 'new' | 'add' | 'subtract' | 'intersect'; ratioW: number; ratioH: number; sizeW: number; sizeH: number };
   brush: BrushOptions;
   type: TypeOptions;
   gradientId: string;
@@ -42,7 +42,7 @@ export const useTools = create<ToolState>((set, get) => ({
   background: { r: 255, g: 255, b: 255 },
   zoomScrubby: true,
   eyedropperSample: 'point',
-  marquee: { feather: 0, antiAlias: true, style: 'normal', mode: 'new' },
+  marquee: { feather: 0, antiAlias: true, style: 'normal', mode: 'new', ratioW: 1, ratioH: 1, sizeW: 64, sizeH: 64 },
   brush: { size: 30, hardness: 100, opacity: 100, flow: 100, smoothing: 10, mode: 'normal', presetId: 'hard-round' },
   type: {
     font: 'Arial', style: 'Regular', size: 24, leading: 'auto', tracking: 0, kerning: 'metrics', baselineShift: 0,

@@ -1,0 +1,190 @@
+/**
+ * Handlers for the Edit, Image, Layer and Select menu commands that work on pixels:
+ * clipboard, fill/clear, crop/trim/rotate, merging and selections.
+ */
+import { imageOps, selections, type PSDocument, type LayerPixels, type RGBA, type Rotation, type Selection } from '@engine/index';
+import { activeDocument } from '../store/documentStore';
+import { useTools } from '../store/toolStore';
+import { useDialogs } from '../store/dialogStore';
+import { useInfo } from '../store/infoStore';
+import { useTransform } from '../store/transformStore';
+import { decodeImage } from './platform';
+
+const status = (m: string) => useInfo.getState().set({ message: m });
+const alert = (title: string, body: string) => useDialogs.getState().showAlert(title, body);
+const rgba = (c: { r: number; g: number; b: number }): RGBA => ({ ...c, a: 255 });
+export const fgColor = () => rgba(useTools.getState().foreground);
+export const bgColor = () => rgba(useTools.getState().background);
+
+/** The document and active layer, or null after telling the user why not. */
+function target(action: string, opts: { editable?: boolean } = {}) {
+  const doc = activeDocument();
+  if (!doc) return null;
+  if (useTransform.getState().session) { status('Apply or cancel Free Transform first (Enter / Esc).'); return null; }
+  const layer = doc.layers.find((l) => l.id === doc.activeLayerId);
+  if (!layer) { status(`${action}: no layer is selected.`); return null; }
+  if (opts.editable && layer.locked && !imageOps.isBackground(doc, layer)) { alert(action, `Could not ${action.toLowerCase()} because "${layer.name}" is locked.`); return null; }
+  if (opts.editable && !layer.visible) { alert(action, `Could not ${action.toLowerCase()} because "${layer.name}" is hidden.`); return null; }
+  return { doc, layer };
+}
+
+// ---------------------------------------------------------------- clipboard
+
+/** Our own copy keeps the position; the system clipboard gets a PNG for other apps. */
+let clip: (LayerPixels & { at: number }) | null = null;
+
+async function toPng(p: LayerPixels): Promise<Blob> {
+  const c = document.createElement('canvas');
+  c.width = p.width; c.height = p.height;
+  c.getContext('2d')!.putImageData(new ImageData(new Uint8ClampedArray(p.pixels), p.width, p.height), 0, 0);
+  return new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error('PNG encode failed'))), 'image/png'));
+}
+
+async function writeClipboard(p: LayerPixels): Promise<void> {
+  clip = { ...p, at: Date.now() };
+  try { await navigator.clipboard.write([new ClipboardItem({ 'image/png': await toPng(p) })]); } catch { /* app-only copy still works */ }
+}
+
+/** What Paste would insert: an image another app copied, or our own copy (with its position). */
+async function readClipboard(): Promise<{ pixels: LayerPixels; positioned: boolean } | null> {
+  try {
+    for (const item of await navigator.clipboard.read()) {
+      const type = item.types.find((t) => t.startsWith('image/'));
+      if (!type) continue;
+      const img = await decodeImage(await item.getType(type));
+      if (clip && clip.width === img.width && clip.height === img.height) return { pixels: clip, positioned: true };
+      return { pixels: { x: 0, y: 0, width: img.width, height: img.height, pixels: img.data }, positioned: false };
+    }
+  } catch { /* no access or no image: fall back to our own copy */ }
+  return clip ? { pixels: clip, positioned: true } : null;
+}
+
+export async function copy(merged = false): Promise<void> {
+  const t = target(merged ? 'Copy Merged' : 'Copy');
+  if (!t) return;
+  const p = merged ? imageOps.copyMerged(t.doc) : imageOps.copyPixels(t.doc, t.layer);
+  if (!p) { status(t.doc.selection ? 'The selected area is empty.' : 'The layer is empty.'); return; }
+  await writeClipboard(p);
+  status(`Copied ${p.width} × ${p.height} px.`);
+}
+
+export async function cut(): Promise<void> {
+  const t = target('Cut', { editable: true });
+  if (!t) return;
+  if (!t.doc.selection) { status('Cut needs a selection (Ctrl+A selects all).'); return; }
+  const p = imageOps.copyPixels(t.doc, t.layer);
+  if (!p) { status('The selected area is empty.'); return; }
+  await writeClipboard(p);
+  imageOps.clearSelected(t.doc, t.layer, bgColor(), 'Cut');
+}
+
+/** Paste as a new layer: in place when it came from here, else centred on the selection or canvas. */
+export async function paste(inPlace = false): Promise<void> {
+  const doc = activeDocument();
+  if (!doc) return;
+  if (useTransform.getState().session) { status('Apply or cancel Free Transform first (Enter / Esc).'); return; }
+  const c = await readClipboard();
+  if (!c) { status('The clipboard has no image.'); return; }
+  const p = c.pixels;
+  let { x, y } = p;
+  const onCanvas = x < doc.width && y < doc.height && x + p.width > 0 && y + p.height > 0;
+  if (!(c.positioned && (inPlace || onCanvas))) {
+    const r = doc.selection?.bounds ?? { x: 0, y: 0, width: doc.width, height: doc.height };
+    x = Math.round(r.x + (r.width - p.width) / 2); y = Math.round(r.y + (r.height - p.height) / 2);
+  }
+  imageOps.addPixelsLayer(doc, imageOps.nextLayerName(doc), { ...p, x, y, pixels: p.pixels.slice() }, inPlace ? 'Paste in Place' : 'Paste');
+}
+
+/** Delete / Backspace: clear the selected pixels. */
+export function clear(): void {
+  const t = target('Clear', { editable: true });
+  if (!t) return;
+  if (!t.doc.selection) { status('Select an area first (or use Layer › Delete Layer).'); return; }
+  imageOps.clearSelected(t.doc, t.layer, bgColor());
+}
+
+export function fill(color: RGBA, opacity = 1, preserveTransparency = false, label = 'Fill'): void {
+  const t = target('Fill', { editable: true });
+  if (t) imageOps.fillSelected(t.doc, t.layer, color, opacity, preserveTransparency, label);
+}
+
+// ---------------------------------------------------------------- layers
+
+export function duplicateOrViaCopy(dup: (d: PSDocument, id: string) => unknown): void {
+  const doc = activeDocument();
+  if (!doc?.activeLayerId) return;
+  if (!doc.selection) { dup(doc, doc.activeLayerId); return; }
+  const err = imageOps.layerVia(doc, false, bgColor());
+  if (err) alert('Layer via Copy', err);
+}
+
+export function layerViaCut(): void {
+  const t = target('Layer via Cut', { editable: true });
+  if (!t) return;
+  if (!t.doc.selection) { status('Layer via Cut needs a selection.'); return; }
+  const err = imageOps.layerVia(t.doc, true, bgColor());
+  if (err) alert('Layer via Cut', err);
+}
+
+export function mergeDown(): void {
+  const t = target('Merge Down');
+  if (!t) return;
+  const err = imageOps.mergeDown(t.doc, t.layer.id);
+  if (err) alert('Merge Down', err);
+}
+
+export function mergeVisible(): void {
+  const doc = activeDocument();
+  if (!doc) return;
+  const err = imageOps.mergeVisible(doc);
+  if (err) alert('Merge Visible', err);
+}
+
+export function flatten(): void {
+  const doc = activeDocument();
+  if (!doc) return;
+  const hidden = doc.layers.filter((l) => !l.visible).length;
+  imageOps.flatten(doc);
+  status(hidden ? `Flattened. ${hidden} hidden layer${hidden > 1 ? 's were' : ' was'} discarded (Ctrl+Z to undo).` : 'Flattened.');
+}
+
+// ---------------------------------------------------------------- image
+
+export function rotate(kind: Rotation): void {
+  const doc = activeDocument();
+  if (doc) imageOps.rotateCanvas(doc, kind);
+}
+
+export function cropToSelection(): void {
+  const doc = activeDocument();
+  if (!doc) return;
+  if (!doc.selection) { status('Crop needs a selection: draw one with the Rectangular Marquee (M).'); return; }
+  imageOps.crop(doc, doc.selection.bounds);
+}
+
+// ---------------------------------------------------------------- selections
+
+export function setSelection(next: Selection | null, label: string): void {
+  const doc = activeDocument();
+  if (doc) imageOps.setSelection(doc, next, label);
+}
+
+export const selectAll = () => { const d = activeDocument(); if (d) setSelection(selections.selectAll(d.width, d.height), 'Select All'); };
+export const deselect = () => { const d = activeDocument(); if (d?.selection) setSelection(null, 'Deselect'); };
+export const reselect = () => { const d = activeDocument(); if (d?.lastSelection && d.lastSelection.width === d.width && d.lastSelection.height === d.height) setSelection(d.lastSelection, 'Reselect'); };
+export const inverse = () => { const d = activeDocument(); if (d?.selection) setSelection(selections.invert(d.selection, d.width, d.height), 'Inverse'); };
+
+export type ModifyKind = 'expand' | 'contract' | 'feather' | 'border';
+
+export function modifySelection(kind: ModifyKind, amount: number): void {
+  const d = activeDocument();
+  if (!d?.selection) return;
+  const s = d.selection;
+  const next = kind === 'expand' ? selections.expand(s, amount)
+    : kind === 'contract' ? selections.contract(s, amount)
+    : kind === 'feather' ? selections.feather(s, amount)
+    : selections.border(s, amount);
+  if (!next) status(kind === 'contract' ? 'The selection disappeared: it is narrower than that.' : 'Nothing would be selected.');
+  const label = { expand: 'Expand', contract: 'Contract', feather: 'Feather', border: 'Border' }[kind];
+  setSelection(next, label);
+}

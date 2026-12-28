@@ -1,5 +1,6 @@
 /** Global shortcut dispatcher: maps key events to commands via the (customisable) keymap. */
-import { eventToAccelerator, TOOLS, docCommands } from '@engine/index';
+import { eventToAccelerator, TOOLS, docCommands, imageOps, selections } from '@engine/index';
+import { bgColor } from './editCommands';
 import { useTransform } from '../store/transformStore';
 import { activeDocument } from '../store/documentStore';
 import { COMMANDS, effectiveKey, runCommand } from './commands';
@@ -19,7 +20,7 @@ export function installKeyboard(): () => void {
     if (!acc) return;
     const hasMod = acc.includes('Mod+');
     if (isTyping(e.target) && !hasMod) return;
-    if (isTyping(e.target) && /^Mod\+[ACVXZ]$|^Mod\+Shift\+Z$/.test(acc)) return; // let inputs handle clipboard/undo
+    if (isTyping(e.target) && /^Mod\+[ACVXZ]$|^Mod\+Shift\+Z$|Backspace$|Delete$/.test(acc)) return; // let inputs handle clipboard, undo and deleting text
 
     // Free Transform in progress: Enter applies, Esc/Ctrl+Z cancel, arrows nudge (Shift: 10 px)
     const xf = useTransform.getState();
@@ -35,8 +36,25 @@ export function installKeyboard(): () => void {
       }
     }
     // Move tool: arrows nudge the active layer
-    if (arrow && !isTyping(e.target) && useTools.getState().active === 'move') {
+    const toolNow = useTools.getState().active;
+    if (arrow && !isTyping(e.target) && toolNow.startsWith('marquee')) {
+      const doc = activeDocument();
+      if (doc?.selection) {
+        e.preventDefault();
+        const [dx, dy] = nudge(arrow[2]!, arrow[1] ? 10 : 1);
+        imageOps.setSelection(doc, selections.translate(doc.selection, dx, dy), 'Nudge Selection');
+        return;
+      }
+    }
+    if (arrow && !isTyping(e.target) && toolNow === 'move') {
       const doc = activeDocument(), layer = doc?.layers.find((l) => l.id === doc.activeLayerId);
+      if (doc?.selection && layer && layer.visible && (!layer.locked || imageOps.isBackground(doc, layer))) {
+        e.preventDefault();
+        const piece = imageOps.copyPixels(doc, layer);
+        const [dx, dy] = nudge(arrow[2]!, arrow[1] ? 10 : 1);
+        if (piece) imageOps.moveSelectedPixels(doc, layer, piece, dx, dy, bgColor(), false);
+        return;
+      }
       if (doc && layer && !layer.locked && layer.visible) {
         e.preventDefault();
         const [dx, dy] = nudge(arrow[2]!, arrow[1] ? 10 : 1);

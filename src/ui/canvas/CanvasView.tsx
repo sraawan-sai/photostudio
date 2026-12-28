@@ -6,8 +6,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   CanvasRenderer, getTool, snapValue, docCommands, unitsPerInch, niceTickStep, formatUnit, layerContentBounds, xform,
-  type PSDocument, type Viewport, type Guide, type ToolId, type Rect, type TransformState, type Layer,
+  imageOps, selections,
+  type PSDocument, type Viewport, type Guide, type ToolId, type Rect, type TransformState, type Layer, type LayerPixels,
+  type Selection, type SelectionMode,
 } from '@engine/index';
+import { bgColor } from '../../app/editCommands';
 import { useTransform } from '../../store/transformStore';
 import { useView } from '../../store/viewStore';
 import { useTools } from '../../store/toolStore';
@@ -39,7 +42,30 @@ type Drag =
   /** Free Transform: drag a handle, the box (move) or outside it (rotate); always from the drag's start state */
   | { kind: 'xf-handle'; index: number; start: TransformState }
   | { kind: 'xf-move'; start: TransformState; from: { x: number; y: number } }
-  | { kind: 'xf-rotate'; start: TransformState; from: { x: number; y: number } };
+  | { kind: 'xf-rotate'; start: TransformState; from: { x: number; y: number } }
+  /** Marquee: drawing a new shape. Shift/Alt held from the start pick add/subtract; pressed later they constrain / draw from the centre. */
+  | { kind: 'marquee'; shape: 'rect' | 'ellipse'; mode: SelectionMode; start: Pt; cur: Pt; shiftFromStart: boolean; altFromStart: boolean; constrain: boolean; center: boolean; moved: boolean; screen0: Pt }
+  /** Marquee: dragging inside the selection moves its outline only */
+  | { kind: 'sel-move'; from: Pt; dx: number; dy: number }
+  /** Move tool with a selection: the selected pixels float and follow the pointer (Alt: a copy) */
+  | { kind: 'float'; layerId: string; piece: LayerPixels; from: Pt; dx: number; dy: number; duplicate: boolean };
+
+type Pt = { x: number; y: number };
+
+/** Marching-ants outlines, computed once per selection. */
+const outlineCache = new WeakMap<Selection, Float32Array>();
+function outlineOf(sel: Selection): Float32Array {
+  let o = outlineCache.get(sel);
+  if (!o) { o = selections.outline(sel); outlineCache.set(sel, o); }
+  return o;
+}
+
+function pixelsCanvas(px: Uint8ClampedArray, w: number, h: number): HTMLCanvasElement {
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  c.getContext('2d')!.putImageData(new ImageData(new Uint8ClampedArray(px), w, h), 0, 0);
+  return c;
+}
 
 /** Curved-arrow cursor shown outside the transform box, where dragging rotates. */
 const ROTATE_CURSOR = `url("data:image/svg+xml,${encodeURIComponent(
@@ -77,6 +103,9 @@ export function CanvasView({ doc, vp }: { doc: PSDocument; vp: Viewport }) {
   /** cursor over the Free Transform box (handle direction, move, rotate) */
   const [xfCursor, setXfCursor] = useState<string | null>(null);
   const xfSession = useTransform((s) => (s.session?.docId === doc.id ? s.session : null));
+  /** selected pixels being moved (drawn in place of the layer while dragging) */
+  const floatRef = useRef<{ layerId: string; base: CanvasImageSource; baseX: number; baseY: number; piece: CanvasImageSource; x: number; y: number } | null>(null);
+  const antsPhase = useRef(0);
 
   const prefs = useView();
   const active = useTools((s) => s.active);
@@ -102,8 +131,10 @@ export function CanvasView({ doc, vp }: { doc: PSDocument; vp: Viewport }) {
         colors: { pasteboard: cssVar('--bg-pasteboard', '#282828'), grid: p.gridColor, guide: p.guideColor, border: 'rgba(0,0,0,0.6)' },
         activeGuideId: drag.current?.kind === 'guide' ? drag.current.guide?.id : null,
         transform: xt && xs ? { layerId: xs.layerId, matrix: xform.transformMatrix(xt), clip: xt.source } : null,
+        floating: floatRef.current,
       }, dpr);
       if (xt) drawTransformBox(ctx, dpr, xt);
+      drawSelection(ctx, dpr);
       // a new guide being dragged from a ruler is not in doc.guides yet
       const d = drag.current;
       if (d?.kind === 'guide' && !d.guide && !d.outside) {
@@ -118,6 +149,69 @@ export function CanvasView({ doc, vp }: { doc: PSDocument; vp: Viewport }) {
       drawRulers();
     });
   }, [doc, vp]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /** Marching ants for the selection (moved with a drag in progress) and the marquee being drawn. */
+  const drawSelection = (ctx: CanvasRenderingContext2D, dpr: number) => {
+    const d = drag.current;
+    const off = d?.kind === 'sel-move' || d?.kind === 'float' ? { x: d.dx, y: d.dy } : { x: 0, y: 0 };
+    const path = new Path2D();
+    let any = false;
+    if (doc.selection) {
+      const segs = outlineOf(doc.selection);
+      for (let i = 0; i < segs.length; i += 4) {
+        const a = vp.docToScreen({ x: segs[i]! + off.x, y: segs[i + 1]! + off.y }), b = vp.docToScreen({ x: segs[i + 2]! + off.x, y: segs[i + 3]! + off.y });
+        path.moveTo(Math.round(a.x) + 0.5, Math.round(a.y) + 0.5); path.lineTo(Math.round(b.x) + 0.5, Math.round(b.y) + 0.5);
+      }
+      any = segs.length > 0;
+    }
+    if (d?.kind === 'marquee' && d.moved) {
+      const r = marqueeRect(d);
+      if (d.shape === 'rect') {
+        const pts = [{ x: r.x, y: r.y }, { x: r.x + r.width, y: r.y }, { x: r.x + r.width, y: r.y + r.height }, { x: r.x, y: r.y + r.height }].map((p) => vp.docToScreen(p));
+        pts.forEach((p, i) => (i ? path.lineTo(p.x, p.y) : path.moveTo(p.x, p.y)));
+        path.closePath();
+      } else {
+        for (let i = 0; i <= 96; i++) {
+          const t = (i / 96) * Math.PI * 2;
+          const p = vp.docToScreen({ x: r.x + r.width / 2 + (Math.cos(t) * r.width) / 2, y: r.y + r.height / 2 + (Math.sin(t) * r.height) / 2 });
+          if (i) path.lineTo(p.x, p.y); else path.moveTo(p.x, p.y);
+        }
+      }
+      any = true;
+    }
+    if (!any) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = '#ffffff'; ctx.setLineDash([]); ctx.stroke(path);
+    ctx.strokeStyle = '#000000'; ctx.setLineDash([4, 4]); ctx.lineDashOffset = -antsPhase.current; ctx.stroke(path);
+    ctx.setLineDash([]); ctx.lineDashOffset = 0;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+  };
+
+  /** The rectangle (document px) the marquee drag describes, honouring Fixed Ratio / Fixed Size, Shift and Alt. */
+  const marqueeRect = (d: Extract<Drag, { kind: 'marquee' }>): Rect => {
+    const m = useTools.getState().marquee;
+    if (m.style === 'fixed-size') {
+      const w = m.sizeW, h = m.sizeH;
+      return d.center ? { x: d.cur.x - w / 2, y: d.cur.y - h / 2, width: w, height: h } : { x: d.cur.x, y: d.cur.y, width: w, height: h };
+    }
+    let w = d.cur.x - d.start.x, h = d.cur.y - d.start.y;
+    const sw = w < 0 ? -1 : 1, sh = h < 0 ? -1 : 1;
+    let aw = Math.abs(w), ah = Math.abs(h);
+    const ratio = m.style === 'fixed-ratio' ? m.ratioW / m.ratioH : d.constrain ? 1 : 0;
+    if (ratio > 0) { if (aw / Math.max(ah, 1e-9) > ratio) aw = ah * ratio; else ah = aw / ratio; }
+    w = aw * sw; h = ah * sh;
+    if (d.center) return { x: d.start.x - aw, y: d.start.y - ah, width: aw * 2, height: ah * 2 };
+    return { x: Math.min(d.start.x, d.start.x + w), y: Math.min(d.start.y, d.start.y + h), width: aw, height: ah };
+  };
+
+  /** Turn a drawn shape into the new selection (with the options bar's Feather). */
+  const applyShape = (mask: Uint8ClampedArray, mode: SelectionMode, label: string) => {
+    const m = useTools.getState().marquee;
+    let shape = mask;
+    if (m.feather > 0) { const f = selections.fromMask(mask, doc.width, doc.height); shape = f ? (selections.feather(f, m.feather)?.mask ?? mask) : mask; }
+    imageOps.setSelection(doc, selections.combine(doc.selection, shape, doc.width, doc.height, mode), label);
+  };
 
   /** Bounding box, 8 handles and the centre point of the transform, in screen pixels. */
   const drawTransformBox = (ctx: CanvasRenderingContext2D, dpr: number, t: TransformState) => {
@@ -190,6 +284,15 @@ export function CanvasView({ doc, vp }: { doc: PSDocument; vp: Viewport }) {
   // redraw triggers
   useEffect(() => draw(), [draw, prefs.tick, prefs.showGrid, prefs.showGuides, prefs.showPixelGrid, prefs.showRulers, prefs.units, prefs.gridSize, prefs.gridSubdivisions, prefs.gridColor, prefs.guideColor, theme]);
   useEffect(() => doc.events.on('changed', () => draw()), [doc, draw]);
+  // marching ants
+  useEffect(() => {
+    const t = window.setInterval(() => {
+      if (!doc.selection && drag.current?.kind !== 'marquee') return;
+      antsPhase.current = (antsPhase.current + 1) % 8;
+      draw();
+    }, 140);
+    return () => window.clearInterval(t);
+  }, [doc, draw]);
 
   // size tracking
   useEffect(() => {
@@ -349,6 +452,24 @@ export function CanvasView({ doc, vp }: { doc: PSDocument; vp: Viewport }) {
         break;
       }
       case 'eyedropper': drag.current = { kind: 'sample', alt: e.altKey }; sampleAt(pt, e.altKey); break;
+      case 'marquee-rect': case 'marquee-ellipse': case 'marquee-row': case 'marquee-col': {
+        const m = useTools.getState().marquee;
+        const mode: SelectionMode = e.shiftKey && e.altKey ? 'intersect' : e.shiftKey ? 'add' : e.altKey ? 'subtract' : m.mode;
+        if (tool === 'marquee-row' || tool === 'marquee-col') {
+          const r = tool === 'marquee-row' ? { x: 0, y: Math.floor(docPt.y), width: doc.width, height: 1 } : { x: Math.floor(docPt.x), y: 0, width: 1, height: doc.height };
+          applyShape(selections.rectMask(doc.width, doc.height, r), mode, tool === 'marquee-row' ? 'Single Row Marquee' : 'Single Column Marquee');
+          break;
+        }
+        if (mode === 'new' && m.style !== 'fixed-size' && selections.isSelectedAt(doc.selection, docPt.x, docPt.y)) {
+          drag.current = { kind: 'sel-move', from: docPt, dx: 0, dy: 0 };
+          break;
+        }
+        drag.current = {
+          kind: 'marquee', shape: tool === 'marquee-rect' ? 'rect' : 'ellipse', mode, start: docPt, cur: docPt,
+          shiftFromStart: e.shiftKey, altFromStart: e.altKey, constrain: false, center: false, moved: m.style === 'fixed-size', screen0: pt,
+        };
+        break;
+      }
       case 'move': {
         // Auto-Select (or Ctrl-click) picks the topmost layer with pixels under the pointer
         if (useTools.getState().moveAutoSelect !== (e.ctrlKey || e.metaKey)) {
@@ -357,6 +478,22 @@ export function CanvasView({ doc, vp }: { doc: PSDocument; vp: Viewport }) {
         }
         const layer = doc.layers.find((l) => l.id === doc.activeLayerId);
         if (!layer) break;
+        if (doc.selection) {
+          // move (Alt: copy) the selected pixels; allowed on the Background layer too, as in Photoshop
+          if (layer.locked && !imageOps.isBackground(doc, layer)) { useInfo.getState().set({ message: `"${layer.name}" is locked.` }); break; }
+          if (!layer.visible) { useInfo.getState().set({ message: `"${layer.name}" is hidden. Show it to move it.` }); break; }
+          const piece = imageOps.copyPixels(doc, layer);
+          if (!piece) { useInfo.getState().set({ message: `The selected area of "${layer.name}" is empty.` }); break; }
+          const duplicate = e.altKey;
+          const base = duplicate ? layer.pixels : imageOps.clearedPixels(doc, layer, bgColor());
+          floatRef.current = {
+            layerId: layer.id, base: pixelsCanvas(base, layer.width, layer.height), baseX: layer.x, baseY: layer.y,
+            piece: pixelsCanvas(piece.pixels, piece.width, piece.height), x: piece.x, y: piece.y,
+          };
+          drag.current = { kind: 'float', layerId: layer.id, piece, from: docPt, dx: 0, dy: 0, duplicate };
+          break;
+        }
+        if (imageOps.isBackground(doc, layer)) { useInfo.getState().set({ message: 'The Background layer cannot be moved. Select an area first (Ctrl+A) to move its pixels, or duplicate it (Ctrl+J).' }); break; }
         if (layer.locked) { useInfo.getState().set({ message: `"${layer.name}" is locked. Unlock it in the Layers panel to move it.` }); break; }
         if (!layer.visible) { useInfo.getState().set({ message: `"${layer.name}" is hidden. Show it to move it.` }); break; }
         drag.current = { kind: 'move', layerId: layer.id, from: docPt, x0: layer.x, y0: layer.y, bounds: layerContentBounds(layer), dx: 0, dy: 0 };
@@ -396,7 +533,27 @@ export function CanvasView({ doc, vp }: { doc: PSDocument; vp: Viewport }) {
       const dx = e.clientX - d.startX;
       if (Math.abs(dx) > 3 && useTools.getState().zoomScrubby) { d.moved = true; vp.zoomAt(d.anchor, d.startZoom * Math.exp(dx * 0.01)); }
     } else if (d.kind === 'sample') sampleAt(pt, d.alt);
-    else if (d.kind === 'move') {
+    else if (d.kind === 'marquee') {
+      d.cur = vp.screenToDoc(pt);
+      if (!e.shiftKey) d.shiftFromStart = false; // a Shift pressed again later constrains
+      if (!e.altKey) d.altFromStart = false;
+      d.constrain = e.shiftKey && !d.shiftFromStart;
+      d.center = e.altKey && !d.altFromStart;
+      if (Math.hypot(pt.x - d.screen0.x, pt.y - d.screen0.y) > 2) d.moved = true;
+      const r = marqueeRect(d);
+      useInfo.getState().set({ message: `${Math.round(r.width)} × ${Math.round(r.height)} px` });
+    } else if (d.kind === 'sel-move' || d.kind === 'float') {
+      const docPt = vp.screenToDoc(pt);
+      let dx = docPt.x - d.from.x, dy = docPt.y - d.from.y;
+      if (e.shiftKey) { if (Math.abs(dx) > Math.abs(dy)) dy = 0; else dx = 0; }
+      if (d.kind === 'float') {
+        if (!e.shiftKey || dx !== 0) dx = snapOffset('v', d.piece.x, d.piece.width, dx);
+        if (!e.shiftKey || dy !== 0) dy = snapOffset('h', d.piece.y, d.piece.height, dy);
+      }
+      d.dx = Math.round(dx); d.dy = Math.round(dy);
+      if (d.kind === 'float' && floatRef.current) { floatRef.current.x = d.piece.x + d.dx; floatRef.current.y = d.piece.y + d.dy; }
+      useInfo.getState().set({ message: `Move: ${d.dx >= 0 ? '+' : ''}${d.dx}, ${d.dy >= 0 ? '+' : ''}${d.dy} px` });
+    } else if (d.kind === 'move') {
       const docPt = vp.screenToDoc(pt);
       let dx = docPt.x - d.from.x, dy = docPt.y - d.from.y;
       if (e.shiftKey) { if (Math.abs(dx) > Math.abs(dy)) dy = 0; else dx = 0; } // constrain to one axis
@@ -441,6 +598,27 @@ export function CanvasView({ doc, vp }: { doc: PSDocument; vp: Viewport }) {
       const layer = doc.getLayer(d.layerId);
       if (layer) { layer.x = d.x0; layer.y = d.y0; } // restore, then apply through history
       docCommands.translateLayer(doc, d.layerId, d.dx, d.dy);
+      useInfo.getState().set({ message: '' });
+    }
+    if (d.kind === 'marquee') {
+      if (!d.moved) { if (d.mode === 'new' && doc.selection) imageOps.setSelection(doc, null, 'Deselect'); }
+      else {
+        const r = marqueeRect(d);
+        if (r.width >= 0.5 && r.height >= 0.5) {
+          const m = useTools.getState().marquee;
+          const mask = d.shape === 'rect' ? selections.rectMask(doc.width, doc.height, r) : selections.ellipseMask(doc.width, doc.height, r, m.antiAlias);
+          applyShape(mask, d.mode, d.shape === 'rect' ? 'Rectangular Marquee' : 'Elliptical Marquee');
+        }
+      }
+      useInfo.getState().set({ message: '' });
+    }
+    if (d.kind === 'sel-move' && doc.selection && (d.dx || d.dy)) {
+      imageOps.setSelection(doc, selections.translate(doc.selection, d.dx, d.dy), 'Move Selection');
+    }
+    if (d.kind === 'float') {
+      floatRef.current = null;
+      const layer = doc.getLayer(d.layerId);
+      if (layer) imageOps.moveSelectedPixels(doc, layer, d.piece, d.dx, d.dy, bgColor(), d.duplicate);
       useInfo.getState().set({ message: '' });
     }
     if (d.kind === 'guide' && d.guide && d.from !== null) {
@@ -489,6 +667,7 @@ export function CanvasView({ doc, vp }: { doc: PSDocument; vp: Viewport }) {
     : tool === 'eyedropper' ? 'crosshair'
     : tool === 'rotate-view' ? 'alias'
     : tool === 'move' ? 'move'
+    : tool.startsWith('marquee') ? 'crosshair'
     : getTool(tool).available ? 'default' : 'not-allowed';
 
   return (

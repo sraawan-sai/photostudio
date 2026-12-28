@@ -15,8 +15,9 @@ import { DOC_PRESETS } from '../presets';
 import { ROADMAP } from '../../app/roadmap';
 import { APP_VERSION } from '../../version';
 import { checkForUpdates } from '../../app/updates';
+import { ImageDialogs } from './ImageDialogs';
 
-function Modal({ title, children, footer, width, onClose, testId }: { title: string; children: React.ReactNode; footer?: React.ReactNode; width?: number; onClose: () => void; testId?: string }) {
+export function Modal({ title, children, footer, width, onClose, testId }: { title: string; children: React.ReactNode; footer?: React.ReactNode; width?: number; onClose: () => void; testId?: string }) {
   useEffect(() => {
     const k = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); onClose(); } };
     window.addEventListener('keydown', k, true);
@@ -299,6 +300,7 @@ export function Dialogs() {
       {open === 'about' && <AboutDialog onClose={close} />}
       {open === 'save-workspace' && <SaveWorkspaceDialog onClose={close} />}
       {open === 'new-guide' && <NewGuideDialog onClose={close} />}
+      <ImageDialogs open={open} onClose={close} />
       {alert && (
         <Modal title={alert.title} onClose={closeAlert} width={460} footer={<button className="btn primary" onClick={closeAlert}>OK</button>}>
           <p style={{ margin: 0, whiteSpace: 'pre-line', maxHeight: 320, overflowY: 'auto' }}>{alert.body}</p>

@@ -150,8 +150,19 @@ export function OptionsBar() {
             </select>
           </label>
         )}
-        <button className="btn" disabled>Select and Mask…</button>
-        <Pending phase={tool.phase} />
+        {g === 'marquee' && s.marquee.style === 'fixed-ratio' && (<>
+          <Num label="W:" value={s.marquee.ratioW} min={0.01} max={1000} step={0.1} onChange={(v) => s.patch('marquee', { ratioW: v })} />
+          <button className="btn" title="Swap width and height" onClick={() => s.patch('marquee', { ratioW: s.marquee.ratioH, ratioH: s.marquee.ratioW })}>⇄</button>
+          <Num label="H:" value={s.marquee.ratioH} min={0.01} max={1000} step={0.1} onChange={(v) => s.patch('marquee', { ratioH: v })} />
+        </>)}
+        {g === 'marquee' && s.marquee.style === 'fixed-size' && (<>
+          <Num label="W:" value={s.marquee.sizeW} min={1} max={30000} suffix="px" onChange={(v) => s.patch('marquee', { sizeW: v })} />
+          <button className="btn" title="Swap width and height" onClick={() => s.patch('marquee', { sizeW: s.marquee.sizeH, sizeH: s.marquee.sizeW })}>⇄</button>
+          <Num label="H:" value={s.marquee.sizeH} min={1} max={30000} suffix="px" onChange={(v) => s.patch('marquee', { sizeH: v })} />
+        </>)}
+        {g === 'marquee'
+          ? <span className="muted">Shift: add / square · Alt: subtract / from centre · drag inside to move the outline</span>
+          : <Pending phase={tool.phase} />}
       </>
     );
   } else if (['brush', 'eraser', 'stamp', 'history-brush', 'healing', 'focus', 'toning'].includes(g)) {
