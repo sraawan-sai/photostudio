@@ -18,10 +18,11 @@ async function openPrint(page: Page) {
   await expect(page.getByTestId('print-bar')).toBeVisible();
 }
 async function loadBoth(page: Page) {
-  await page.getByTestId('print-file-0').setInputFiles(RED);
+  // one multi-file pick fills the frames in order (the picker opens on frame 1)
+  await page.getByTestId('print-file').setInputFiles([RED, BLUE]);
+  await expect(page.getByTestId('image-props')).toContainText('blue-portrait.png'); // last placed is selected
+  await page.getByTestId('select-frame-0').first().click();
   await expect(page.getByTestId('image-props')).toContainText('red-landscape.png');
-  await page.getByTestId('print-file-1').setInputFiles(BLUE);
-  await expect(page.getByTestId('image-props')).toContainText('blue-portrait.png');
 }
 async function download(page: Page, testId: string): Promise<Buffer> {
   const dl = page.waitForEvent('download');
