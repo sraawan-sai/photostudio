@@ -5,7 +5,37 @@ import { useView } from '../../store/viewStore';
 import { ToolIcon } from '../icons';
 import { BLEND_MODES, FONT_FAMILIES, GRADIENT_PRESETS } from '../presets';
 import { runCommand } from '../../app/commands';
-import { AlignCenter, AlignLeft, AlignRight, AlignJustify } from 'lucide-react';
+import { AlignCenter, AlignLeft, AlignRight, AlignJustify, Check, X } from 'lucide-react';
+import { useTransform } from '../../store/transformStore';
+import { xform, type TransformState } from '@engine/index';
+
+/** Free Transform in progress: exact values (editable) plus apply/cancel. */
+function TransformOptions({ t }: { t: TransformState }) {
+  const xf = useTransform.getState();
+  const set = (p: Partial<TransformState>) => xf.update({ ...t, ...p });
+  const pct = (v: number) => Math.round(v * 1000) / 10;
+  const linked = Math.abs(Math.abs(t.sx) - Math.abs(t.sy)) < 1e-9;
+  return (
+    <>
+      <Num label="X:" value={Math.round(t.cx * 10) / 10} min={-100000} max={100000} step={1} suffix="px" onChange={(v) => set({ cx: v })} />
+      <Num label="Y:" value={Math.round(t.cy * 10) / 10} min={-100000} max={100000} step={1} suffix="px" onChange={(v) => set({ cy: v })} />
+      <div className="vsep" />
+      <Num label="W:" value={pct(t.sx)} min={-10000} max={10000} step={1} suffix="%"
+        onChange={(v) => { if (v === 0) return; set(linked ? { sx: v / 100, sy: (Math.sign(t.sy) * Math.abs(v)) / 100 } : { sx: v / 100 }); }} />
+      <Num label="H:" value={pct(t.sy)} min={-10000} max={10000} step={1} suffix="%"
+        onChange={(v) => { if (v === 0) return; set(linked ? { sy: v / 100, sx: (Math.sign(t.sx) * Math.abs(v)) / 100 } : { sy: v / 100 }); }} />
+      <span className="muted" title="Result size in pixels">{Math.round(Math.abs(t.sx) * t.source.width)} × {Math.round(Math.abs(t.sy) * t.source.height)} px</span>
+      <div className="vsep" />
+      <Num label="Angle:" value={Math.round(t.rotation * 10) / 10} min={-180} max={180} step={1} suffix="°" onChange={(v) => set({ rotation: v })} />
+      <button className="btn" onClick={() => set({ sx: -t.sx })} title="Flip horizontal">Flip H</button>
+      <button className="btn" onClick={() => set({ sy: -t.sy })} title="Flip vertical">Flip V</button>
+      <button className="btn" onClick={() => xf.update(xform.initialTransform(t.source))} title="Back to the original size and position">Reset</button>
+      <div style={{ marginLeft: 'auto' }} />
+      <button className="icon-btn" onClick={() => xf.cancel()} title="Cancel transform (Esc)" data-testid="transform-cancel"><X size={16} /></button>
+      <button className="icon-btn" onClick={() => xf.commit()} title="Commit transform (Enter)" data-testid="transform-commit"><Check size={16} /></button>
+    </>
+  );
+}
 
 function Num({ label, value, min, max, step = 1, suffix, onChange }: { label: string; value: number; min: number; max: number; step?: number; suffix?: string; onChange: (v: number) => void }) {
   return (
@@ -47,9 +77,32 @@ export function OptionsBar() {
   const vp = getViewport(useDocuments((d) => d.activeId));
   const g = tool.group;
 
+  const docId = useDocuments((d) => d.activeId);
+  const xfState = useTransform((x) => (x.session && x.session.docId === docId ? x.session.state : null));
+
   let body: React.ReactNode = <span className="muted">{tool.description}</span>;
 
+  if (xfState) {
+    return (
+      <div className="optionsbar" data-testid="options-bar">
+        <div className="tool-badge"><ToolIcon name="move" /> Free Transform</div>
+        <TransformOptions t={xfState} />
+      </div>
+    );
+  }
+
   if (tool.id === 'hand') body = <ViewButtons />;
+  else if (tool.id === 'move') {
+    body = (
+      <>
+        <label title="Click picks the topmost layer with pixels under the pointer (Ctrl-click does the opposite)">
+          <input type="checkbox" checked={s.moveAutoSelect} onChange={(e) => s.set({ moveAutoSelect: e.target.checked })} />Auto-Select Layer
+        </label>
+        <button className="btn" onClick={() => runCommand('edit.freeTransform')} title="Scale, rotate and flip the active layer (Ctrl+T)">Free Transform</button>
+        <span className="muted">Drag to move · Shift: straight line · Arrows: 1 px, Shift+Arrows: 10 px · snaps to guides and edges</span>
+      </>
+    );
+  }
   else if (tool.id === 'zoom') {
     body = (
       <>

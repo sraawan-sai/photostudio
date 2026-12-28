@@ -5,9 +5,10 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  CanvasRenderer, getTool, snapValue, docCommands, unitsPerInch, niceTickStep, formatUnit,
-  type PSDocument, type Viewport, type Guide, type ToolId,
+  CanvasRenderer, getTool, snapValue, docCommands, unitsPerInch, niceTickStep, formatUnit, layerContentBounds, xform,
+  type PSDocument, type Viewport, type Guide, type ToolId, type Rect, type TransformState, type Layer,
 } from '@engine/index';
+import { useTransform } from '../../store/transformStore';
 import { useView } from '../../store/viewStore';
 import { useTools } from '../../store/toolStore';
 import { useInfo } from '../../store/infoStore';
@@ -32,7 +33,36 @@ type Drag =
   | { kind: 'rotate'; startAngle: number; startRotation: number }
   | { kind: 'zoom-scrub'; startX: number; startZoom: number; anchor: { x: number; y: number }; moved: boolean; alt: boolean }
   | { kind: 'sample'; alt: boolean }
-  | { kind: 'guide'; guide: Guide | null; orientation: 'h' | 'v'; from: number | null; pos: number; outside: boolean };
+  | { kind: 'guide'; guide: Guide | null; orientation: 'h' | 'v'; from: number | null; pos: number; outside: boolean }
+  /** Move tool: the layer follows the pointer by whole pixels; one history step on release */
+  | { kind: 'move'; layerId: string; from: { x: number; y: number }; x0: number; y0: number; bounds: Rect | null; dx: number; dy: number }
+  /** Free Transform: drag a handle, the box (move) or outside it (rotate); always from the drag's start state */
+  | { kind: 'xf-handle'; index: number; start: TransformState }
+  | { kind: 'xf-move'; start: TransformState; from: { x: number; y: number } }
+  | { kind: 'xf-rotate'; start: TransformState; from: { x: number; y: number } };
+
+/** Curved-arrow cursor shown outside the transform box, where dragging rotates. */
+const ROTATE_CURSOR = `url("data:image/svg+xml,${encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><g fill="none" stroke-linecap="round" stroke-linejoin="round">'
+  + '<path d="M5 15a8 8 0 0 1 13-9" stroke="#fff" stroke-width="4"/><path d="M15 3l4 3-4 3" stroke="#fff" stroke-width="4"/>'
+  + '<path d="M5 15a8 8 0 0 1 13-9" stroke="#000" stroke-width="1.6"/><path d="M15 3l4 3-4 3" stroke="#000" stroke-width="1.6"/></g></svg>',
+)}") 12 12, crosshair`;
+
+/** Screen-pixel radius for grabbing a transform handle. */
+const HANDLE_HIT = 7;
+
+/** Topmost visible layer with a non-transparent pixel at a document point. */
+function layerAt(doc: PSDocument, x: number, y: number): Layer | null {
+  const xi = Math.floor(x), yi = Math.floor(y);
+  for (let i = doc.layers.length - 1; i >= 0; i--) {
+    const l = doc.layers[i]!;
+    if (!l.visible || l.opacity <= 0) continue;
+    const lx = xi - l.x, ly = yi - l.y;
+    if (lx < 0 || ly < 0 || lx >= l.width || ly >= l.height) continue;
+    if (l.pixels[(ly * l.width + lx) * 4 + 3]! > 0) return l;
+  }
+  return null;
+}
 
 export function CanvasView({ doc, vp }: { doc: PSDocument; vp: Viewport }) {
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -44,6 +74,9 @@ export function CanvasView({ doc, vp }: { doc: PSDocument; vp: Viewport }) {
   const cursorScreen = useRef<{ x: number; y: number } | null>(null);
   const raf = useRef(0);
   const [tempTool, setTempTool] = useState<ToolId | null>(null);
+  /** cursor over the Free Transform box (handle direction, move, rotate) */
+  const [xfCursor, setXfCursor] = useState<string | null>(null);
+  const xfSession = useTransform((s) => (s.session?.docId === doc.id ? s.session : null));
 
   const prefs = useView();
   const active = useTools((s) => s.active);
@@ -61,12 +94,16 @@ export function CanvasView({ doc, vp }: { doc: PSDocument; vp: Viewport }) {
       const dpr = window.devicePixelRatio || 1;
       const p = useView.getState();
       renderer.current.prune(doc);
+      const xs = useTransform.getState().session;
+      const xt = xs && xs.docId === doc.id ? xs.state : null;
       renderer.current.render(ctx, doc, vp, {
         showGrid: p.showGrid, gridSize: p.gridSize, gridSubdivisions: p.gridSubdivisions, showGuides: p.showGuides,
         showPixelGrid: p.showPixelGrid,
         colors: { pasteboard: cssVar('--bg-pasteboard', '#282828'), grid: p.gridColor, guide: p.guideColor, border: 'rgba(0,0,0,0.6)' },
         activeGuideId: drag.current?.kind === 'guide' ? drag.current.guide?.id : null,
+        transform: xt && xs ? { layerId: xs.layerId, matrix: xform.transformMatrix(xt), clip: xt.source } : null,
       }, dpr);
+      if (xt) drawTransformBox(ctx, dpr, xt);
       // a new guide being dragged from a ruler is not in doc.guides yet
       const d = drag.current;
       if (d?.kind === 'guide' && !d.guide && !d.outside) {
@@ -81,6 +118,24 @@ export function CanvasView({ doc, vp }: { doc: PSDocument; vp: Viewport }) {
       drawRulers();
     });
   }, [doc, vp]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /** Bounding box, 8 handles and the centre point of the transform, in screen pixels. */
+  const drawTransformBox = (ctx: CanvasRenderingContext2D, dpr: number, t: TransformState) => {
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const corners = xform.cornerPoints(t).map((p) => vp.docToScreen(p));
+    ctx.beginPath();
+    corners.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
+    ctx.closePath();
+    ctx.lineWidth = 1; ctx.strokeStyle = 'rgba(0,0,0,0.55)'; ctx.stroke();
+    ctx.setLineDash([4, 3]); ctx.strokeStyle = '#ffffff'; ctx.stroke(); ctx.setLineDash([]);
+    for (const h of xform.handlePoints(t).map((p) => vp.docToScreen(p))) {
+      ctx.fillStyle = '#ffffff'; ctx.fillRect(Math.round(h.x) - 4, Math.round(h.y) - 4, 8, 8);
+      ctx.strokeStyle = '#1e6fd9'; ctx.strokeRect(Math.round(h.x) - 3.5, Math.round(h.y) - 3.5, 7, 7);
+    }
+    const c = vp.docToScreen({ x: t.cx, y: t.cy });
+    ctx.beginPath(); ctx.arc(c.x, c.y, 4, 0, Math.PI * 2); ctx.strokeStyle = '#1e6fd9'; ctx.stroke();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+  };
 
   const drawRulers = () => {
     const p = useView.getState();
@@ -210,6 +265,33 @@ export function CanvasView({ doc, vp }: { doc: PSDocument; vp: Viewport }) {
     return r.snapped ? r.value : Math.round(pos);
   };
 
+  /** Snap a moving box's left/centre/right (or top/middle/bottom) to guides, canvas edges and grid; returns the corrected offset. */
+  const snapOffset = (orientation: 'h' | 'v', start: number, size: number, delta: number): number => {
+    const p = useView.getState();
+    if (!p.snap) return delta;
+    const docLen = orientation === 'v' ? doc.width : doc.height;
+    const targets = {
+      guides: p.snapToGuides && p.showGuides ? doc.guides.filter((g) => g.orientation === orientation).map((g) => g.position) : [],
+      edges: p.snapToBounds ? [0, docLen / 2, docLen] : [],
+      gridSize: p.showGrid && p.snapToGrid ? p.gridSize / Math.max(1, p.gridSubdivisions) : 0,
+    };
+    let best = delta, bestD = Infinity;
+    for (const edge of [start, start + size / 2, start + size]) {
+      const v = edge + delta, r = snapValue(v, targets, 6 / vp.zoom);
+      if (r.snapped && Math.abs(r.value - v) < bestD) { bestD = Math.abs(r.value - v); best = delta + (r.value - v); }
+    }
+    return best;
+  };
+
+  /** What a pointer-down at this screen point grabs on the active transform. */
+  const transformHit = (t: TransformState, screen: { x: number; y: number }, docPt: { x: number; y: number }): Drag => {
+    const hs = xform.handlePoints(t).map((p) => vp.docToScreen(p));
+    const i = hs.findIndex((h) => Math.hypot(h.x - screen.x, h.y - screen.y) <= HANDLE_HIT);
+    if (i >= 0) return { kind: 'xf-handle', index: i, start: t };
+    if (xform.containsPoint(t, docPt)) return { kind: 'xf-move', start: t, from: docPt };
+    return { kind: 'xf-rotate', start: t, from: docPt };
+  };
+
   const guideAt = (screen: { x: number; y: number }): Guide | null => {
     if (!useView.getState().showGuides) return null;
     const d = vp.screenToDoc(screen);
@@ -246,6 +328,10 @@ export function CanvasView({ doc, vp }: { doc: PSDocument; vp: Viewport }) {
     (e.target as Element).setPointerCapture(e.pointerId);
     wrapRef.current?.focus();
     const pt = local(e);
+    const docPt = vp.screenToDoc(pt);
+    // an active Free Transform takes every drag except the temporary Hand/Zoom (Space)
+    const xs = useTransform.getState().session;
+    if (xs && xs.docId === doc.id && !tempTool) { drag.current = transformHit(xs.state, pt, docPt); return; }
     // guides: Move tool, or Ctrl/Cmd-drag with any tool
     const g = (tool === 'move' || e.ctrlKey || e.metaKey) ? guideAt(pt) : null;
     if (g) { drag.current = { kind: 'guide', guide: g, orientation: g.orientation, from: g.position, pos: g.position, outside: false }; return; }
@@ -263,6 +349,19 @@ export function CanvasView({ doc, vp }: { doc: PSDocument; vp: Viewport }) {
         break;
       }
       case 'eyedropper': drag.current = { kind: 'sample', alt: e.altKey }; sampleAt(pt, e.altKey); break;
+      case 'move': {
+        // Auto-Select (or Ctrl-click) picks the topmost layer with pixels under the pointer
+        if (useTools.getState().moveAutoSelect !== (e.ctrlKey || e.metaKey)) {
+          const hit = layerAt(doc, docPt.x, docPt.y);
+          if (hit && hit.id !== doc.activeLayerId) docCommands.setActiveLayer(doc, hit.id);
+        }
+        const layer = doc.layers.find((l) => l.id === doc.activeLayerId);
+        if (!layer) break;
+        if (layer.locked) { useInfo.getState().set({ message: `"${layer.name}" is locked. Unlock it in the Layers panel to move it.` }); break; }
+        if (!layer.visible) { useInfo.getState().set({ message: `"${layer.name}" is hidden. Show it to move it.` }); break; }
+        drag.current = { kind: 'move', layerId: layer.id, from: docPt, x0: layer.x, y0: layer.y, bounds: layerContentBounds(layer), dx: 0, dy: 0 };
+        break;
+      }
       default: {
         const def = getTool(tool);
         useInfo.getState().set({ message: `${def.name}: engine arrives in Phase ${def.phase}. Navigation, eyedropper and guides work now.` });
@@ -274,6 +373,17 @@ export function CanvasView({ doc, vp }: { doc: PSDocument; vp: Viewport }) {
     const pt = local(e);
     updateInfo(pt);
     const d = drag.current;
+    if (!d && xfSession && !tempTool) {
+      const hit = transformHit(xfSession.state, pt, vp.screenToDoc(pt));
+      let c = 'move';
+      if (hit.kind === 'xf-rotate') c = ROTATE_CURSOR;
+      else if (hit.kind === 'xf-handle') {
+        const h = vp.docToScreen(xform.handlePoints(xfSession.state)[hit.index]!), o = vp.docToScreen({ x: xfSession.state.cx, y: xfSession.state.cy });
+        const a = ((Math.atan2(h.y - o.y, h.x - o.x) * 180) / Math.PI + 360) % 180;
+        c = a < 22.5 || a >= 157.5 ? 'ew-resize' : a < 67.5 ? 'nwse-resize' : a < 112.5 ? 'ns-resize' : 'nesw-resize';
+      }
+      if (c !== xfCursor) setXfCursor(c);
+    }
     if (!d || (d.kind === 'guide' && !d.guide)) return; // ruler-created guides are handled by the ruler drag
     if (d.kind === 'pan') { vp.panBy(e.clientX - d.lastX, e.clientY - d.lastY); d.lastX = e.clientX; d.lastY = e.clientY; }
     else if (d.kind === 'rotate') {
@@ -286,7 +396,33 @@ export function CanvasView({ doc, vp }: { doc: PSDocument; vp: Viewport }) {
       const dx = e.clientX - d.startX;
       if (Math.abs(dx) > 3 && useTools.getState().zoomScrubby) { d.moved = true; vp.zoomAt(d.anchor, d.startZoom * Math.exp(dx * 0.01)); }
     } else if (d.kind === 'sample') sampleAt(pt, d.alt);
-    else if (d.kind === 'guide') {
+    else if (d.kind === 'move') {
+      const docPt = vp.screenToDoc(pt);
+      let dx = docPt.x - d.from.x, dy = docPt.y - d.from.y;
+      if (e.shiftKey) { if (Math.abs(dx) > Math.abs(dy)) dy = 0; else dx = 0; } // constrain to one axis
+      if (d.bounds) {
+        if (!e.shiftKey || dx !== 0) dx = snapOffset('v', d.bounds.x, d.bounds.width, dx);
+        if (!e.shiftKey || dy !== 0) dy = snapOffset('h', d.bounds.y, d.bounds.height, dy);
+      }
+      d.dx = Math.round(dx); d.dy = Math.round(dy);
+      const layer = doc.getLayer(d.layerId);
+      if (layer) { layer.x = d.x0 + d.dx; layer.y = d.y0 + d.dy; }
+      useInfo.getState().set({ message: `Move: ${d.dx >= 0 ? '+' : ''}${d.dx}, ${d.dy >= 0 ? '+' : ''}${d.dy} px` });
+    } else if (d.kind === 'xf-handle' || d.kind === 'xf-move' || d.kind === 'xf-rotate') {
+      const docPt = vp.screenToDoc(pt);
+      let next: TransformState;
+      if (d.kind === 'xf-handle') {
+        // corners keep the aspect ratio unless Shift is held; Alt scales about the centre
+        next = xform.dragHandle(d.start, d.index, docPt, { proportional: !e.shiftKey, fromCenter: e.altKey });
+      } else if (d.kind === 'xf-move') {
+        let dx = docPt.x - d.from.x, dy = docPt.y - d.from.y;
+        if (e.shiftKey) { if (Math.abs(dx) > Math.abs(dy)) dy = 0; else dx = 0; }
+        next = { ...d.start, cx: d.start.cx + Math.round(dx), cy: d.start.cy + Math.round(dy) };
+      } else {
+        next = xform.dragRotate(d.start, d.from, docPt, e.shiftKey);
+      }
+      useTransform.getState().update(next);
+    } else if (d.kind === 'guide') {
       const docPt = vp.screenToDoc(pt);
       d.outside = pt.x < 0 || pt.y < 0 || pt.x > vp.viewWidth || pt.y > vp.viewHeight;
       d.pos = snapGuide(d.orientation, d.orientation === 'v' ? docPt.x : docPt.y, d.guide?.id, e.shiftKey);
@@ -301,6 +437,12 @@ export function CanvasView({ doc, vp }: { doc: PSDocument; vp: Viewport }) {
     if (!d || (d.kind === 'guide' && !d.guide)) return;
     drag.current = null;
     if (d.kind === 'zoom-scrub' && !d.moved) { if (d.alt) vp.zoomOut(d.anchor); else vp.zoomIn(d.anchor); }
+    if (d.kind === 'move') {
+      const layer = doc.getLayer(d.layerId);
+      if (layer) { layer.x = d.x0; layer.y = d.y0; } // restore, then apply through history
+      docCommands.translateLayer(doc, d.layerId, d.dx, d.dy);
+      useInfo.getState().set({ message: '' });
+    }
     if (d.kind === 'guide' && d.guide && d.from !== null) {
       const final = d.guide.position;
       d.guide.position = d.from; // restore, then apply through history
@@ -341,10 +483,12 @@ export function CanvasView({ doc, vp }: { doc: PSDocument; vp: Viewport }) {
   };
 
   const cursor =
-    tool === 'hand' ? (drag.current?.kind === 'pan' ? 'grabbing' : 'grab')
+    xfSession && !tempTool ? (xfCursor ?? 'default')
+    : tool === 'hand' ? (drag.current?.kind === 'pan' ? 'grabbing' : 'grab')
     : tool === 'zoom' ? ((tempTool === 'zoom' && temp.alt) ? 'zoom-out' : 'zoom-in')
     : tool === 'eyedropper' ? 'crosshair'
     : tool === 'rotate-view' ? 'alias'
+    : tool === 'move' ? 'move'
     : getTool(tool).available ? 'default' : 'not-allowed';
 
   return (

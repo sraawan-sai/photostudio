@@ -1,5 +1,7 @@
 /** Global shortcut dispatcher: maps key events to commands via the (customisable) keymap. */
-import { eventToAccelerator, TOOLS } from '@engine/index';
+import { eventToAccelerator, TOOLS, docCommands } from '@engine/index';
+import { useTransform } from '../store/transformStore';
+import { activeDocument } from '../store/documentStore';
 import { COMMANDS, effectiveKey, runCommand } from './commands';
 import { useTools } from '../store/toolStore';
 import { useDialogs } from '../store/dialogStore';
@@ -18,6 +20,30 @@ export function installKeyboard(): () => void {
     const hasMod = acc.includes('Mod+');
     if (isTyping(e.target) && !hasMod) return;
     if (isTyping(e.target) && /^Mod\+[ACVXZ]$|^Mod\+Shift\+Z$/.test(acc)) return; // let inputs handle clipboard/undo
+
+    // Free Transform in progress: Enter applies, Esc/Ctrl+Z cancel, arrows nudge (Shift: 10 px)
+    const xf = useTransform.getState();
+    const arrow = /^(Shift\+)?(Up|Down|Left|Right)$/.exec(acc);
+    if (xf.session && !isTyping(e.target)) {
+      if (acc === 'Enter') { e.preventDefault(); xf.commit(); return; }
+      if (acc === 'Escape' || acc === 'Mod+Z') { e.preventDefault(); xf.cancel(); return; }
+      if (arrow) {
+        e.preventDefault();
+        const [dx, dy] = nudge(arrow[2]!, arrow[1] ? 10 : 1);
+        xf.update({ ...xf.session.state, cx: xf.session.state.cx + dx, cy: xf.session.state.cy + dy });
+        return;
+      }
+    }
+    // Move tool: arrows nudge the active layer
+    if (arrow && !isTyping(e.target) && useTools.getState().active === 'move') {
+      const doc = activeDocument(), layer = doc?.layers.find((l) => l.id === doc.activeLayerId);
+      if (doc && layer && !layer.locked && layer.visible) {
+        e.preventDefault();
+        const [dx, dy] = nudge(arrow[2]!, arrow[1] ? 10 : 1);
+        docCommands.translateLayer(doc, layer.id, dx, dy, 'Nudge');
+        return;
+      }
+    }
 
     const match = COMMANDS.find((c) => effectiveKey(c) === acc);
     if (match) {
@@ -40,3 +66,8 @@ export function installKeyboard(): () => void {
 }
 
 export const TOOL_KEYS = [...new Set(TOOLS.map((t) => t.key).filter(Boolean))];
+
+
+function nudge(dir: string, step: number): [number, number] {
+  return dir === 'Left' ? [-step, 0] : dir === 'Right' ? [step, 0] : dir === 'Up' ? [0, -step] : [0, step];
+}

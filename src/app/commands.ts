@@ -15,6 +15,7 @@ import { decodeImage, pickImageFiles, saveBytes, type PickedFile } from './platf
 import { usePrint } from '../store/printStore';
 import { checkForUpdates } from './updates';
 import { createA4Layout } from '@engine/index';
+import { useTransform } from '../store/transformStore';
 
 export type MenuName = 'File' | 'Edit' | 'Image' | 'Layer' | 'Type' | 'Select' | 'Filter' | 'View' | 'Window' | 'Help' | 'Tools';
 
@@ -53,6 +54,17 @@ async function isPsd(f: PickedFile): Promise<boolean> {
   if (/\.psd$/i.test(f.name)) return true;
   const head = new Uint8Array(await f.blob.slice(0, 4).arrayBuffer());
   return head[0] === 0x38 && head[1] === 0x42 && head[2] === 0x50 && head[3] === 0x53;
+}
+
+/** Edit › Free Transform (Ctrl+T): start transforming the active layer, or apply the transform in progress. */
+function freeTransform(): void {
+  const id = useDocuments.getState().activeId;
+  if (!id) return;
+  const xf = useTransform.getState();
+  if (xf.session) { xf.commit(); return; }
+  const why = xf.begin(id);
+  if (why) useDialogs.getState().showAlert('Free Transform', why);
+  else status('Free Transform: drag a handle to scale (Shift: free, Alt: from centre), outside to rotate, inside to move. Enter applies, Esc cancels.');
 }
 
 export async function openFiles(files: PickedFile[], asLayers = false): Promise<void> {
@@ -184,7 +196,7 @@ export const COMMANDS: Command[] = [
   { id: 'edit.paste', label: 'Paste', menu: 'Edit', key: 'Mod+V', phase: 3 },
   { id: 'edit.fill', label: 'Fill…', menu: 'Edit', key: 'Shift+F5', sep: true, phase: 4 },
   { id: 'edit.stroke', label: 'Stroke…', menu: 'Edit', phase: 4 },
-  { id: 'edit.freeTransform', label: 'Free Transform', menu: 'Edit', key: 'Mod+T', sep: true, phase: 3 },
+  { id: 'edit.freeTransform', label: 'Free Transform', menu: 'Edit', key: 'Mod+T', sep: true, needsDoc: true, run: freeTransform },
   { id: 'edit.contentAwareScale', label: 'Content-Aware Scale', menu: 'Edit', key: 'Mod+Alt+Shift+C', phase: 9 },
   { id: 'edit.shortcuts', label: 'Keyboard Shortcuts…', menu: 'Edit', key: 'Mod+Alt+Shift+K', sep: true, run: () => useDialogs.getState().show('shortcuts') },
   { id: 'edit.preferences', label: 'Preferences…', menu: 'Edit', key: 'Mod+K', run: () => useDialogs.getState().show('preferences') },

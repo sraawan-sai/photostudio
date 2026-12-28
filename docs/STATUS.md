@@ -20,6 +20,11 @@
 - **Keyboard shortcuts.** Editor with search, key capture, conflict highlighting, per-command reset and reset all. Saved between sessions.
 - **Preferences.** Theme, UI scale, units, grid size/subdivisions/colour, guide colour, history states.
 
+## Move and Free Transform (Phase 3, first slice)
+- **Move tool (V).** Drag the active layer by whole pixels; Shift keeps it on one axis. Its edges and centre snap to guides, the canvas edges and centre, and the grid. Arrows nudge 1 px, Shift+Arrows 10 px. **Auto-Select Layer** (or Ctrl-click) picks the topmost layer with pixels under the pointer. Locked and hidden layers are refused with a message. Each drag or nudge is one undo step. Pixels moved past the canvas edge are kept.
+- **Free Transform (Ctrl+T, Edit › Free Transform).** Box with 8 handles on the layer's content. Corners scale in proportion (Shift: free, Alt: from the centre), edges scale one axis, dragging past the opposite side flips, inside moves, outside rotates (Shift: 15° steps). The options bar shows X/Y, W/H %, the result size in px and the angle, all editable, plus Flip H/V and Reset. Enter or ✓ applies, Esc, Ctrl+Z or ✕ cancels. Applying resamples once (bilinear, premultiplied, so no dark fringes); a whole-pixel move is copied exactly.
+- Layers have their own bounds (no longer full-document buffers), so placed images, PSD layers and transformed layers take only the memory their size needs.
+
 ## A4 Print Layout (Phase 1, mandatory)
 Open it from the Home screen, **File › New A4 Print Layout** (Ctrl/⌘+Alt+P) or **Window › Workspace › Print Layout (A4)**.
 - **Page.** A4 portrait (210 × 297 mm) or landscape (297 × 210 mm). A3, A5 and Letter are also available.
@@ -41,7 +46,7 @@ Precision: frame edges are computed once in mm and shared. Pixel boundaries are 
 This uses electron-updater with GitHub Releases. It checks at start-up and every 4 hours, downloads in the background with progress, offers Restart & Update or installs on quit, and verifies each download by checksum. **Help › Check for Updates…** runs a check by hand. A self-hosted feed can be set with `PHOTOSTUDIO_UPDATE_URL`. The whole flow was tested end to end (0.1.0 → 0.2.0). See `docs/RELEASING.md`.
 
 ## Known limitations (deliberate, tracked for later phases)
-- Layers are full-document 8-bit RGBA buffers. Tiling and copy-on-write come in Phase 2.
+- Layers are 8-bit RGBA buffers sized to their own bounds. Tiling and copy-on-write come in Phase 2.
 - Only Normal blending renders. Other blend modes are saved on the layer and render from Phase 6.
 - Thumbnails use nearest-neighbour sampling. The Navigator recomputes only when layer content changes.
 - Saving (Save/Save As) and the native project format: Phase 9. Export is PNG, plus **File › Export › Export as PSD (layered)** (early Phase 9 slice): every raster layer with name, opacity, visibility, blend mode and lock, plus guides, resolution and a composite preview, via `ag-psd` (`src/engine/psd`, loaded on demand). 8-bit RGB only; other modes are refused with a message, never silently converted. Masks, groups, text, adjustment layers and effects are not written yet (no such layers exist yet).

@@ -41,7 +41,7 @@ const t = (id: ToolId, name: string, group: string, key: string | undefined, ico
   ({ id, name, group, key, icon, phase, available, description });
 
 export const TOOLS: ToolDef[] = [
-  t('move', 'Move Tool', 'move', 'V', 'move', 3, 'Move layers and selections'),
+  t('move', 'Move Tool', 'move', 'V', 'move', 3, 'Move layers and selections', true),
   t('artboard', 'Artboard Tool', 'move', 'V', 'artboard', 11, 'Create and resize artboards'),
 
   t('marquee-rect', 'Rectangular Marquee Tool', 'marquee', 'M', 'marquee-rect', 3, 'Rectangular selections'),
