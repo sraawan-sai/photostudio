@@ -3,7 +3,7 @@
  * action recording. Commands whose engine has not landed yet stay visible but
  * disabled, labelled with the phase that delivers them.
  */
-import { docCommands, getViewport, TOOLS, PSDocument, type ToolId } from '@engine/index';
+import { docCommands, layerGroups, getViewport, TOOLS, PSDocument, type ToolId } from '@engine/index';
 import { useDocuments, activeDocument } from '../store/documentStore';
 import { useView } from '../store/viewStore';
 import { useTools } from '../store/toolStore';
@@ -232,18 +232,20 @@ export const COMMANDS: Command[] = [
   { id: 'layer.new', label: 'New Layer', menu: 'Layer', key: 'Mod+Shift+N', needsDoc: true, run: withDoc((d) => docCommands.addLayer(d)) },
   { id: 'layer.duplicate', label: 'Duplicate Layer', menu: 'Layer', key: 'Mod+J', needsDoc: true, run: () => ed.duplicateOrViaCopy(docCommands.duplicateLayer) },
   { id: 'layer.viaCut', label: 'Layer via Cut', menu: 'Layer', key: 'Mod+Shift+J', needsDoc: true, enabled: hasSel, run: ed.layerViaCut },
-  { id: 'layer.delete', label: 'Delete Layer', menu: 'Layer', needsDoc: true, enabled: () => (activeDocument()?.layers.length ?? 0) > 1, run: withDoc((d) => d.activeLayerId && docCommands.deleteLayer(d, d.activeLayerId)) },
+  { id: 'layer.delete', label: 'Delete Layer', menu: 'Layer', needsDoc: true, enabled: () => (activeDocument()?.layers.length ?? 0) > 1, run: ed.deleteSelectedLayers },
   { id: 'layer.style', label: 'Layer Style', menu: 'Layer', sep: true, phase: 6 },
   { id: 'layer.newAdjustment', label: 'New Adjustment Layer', menu: 'Layer', phase: 7 },
   { id: 'layer.mask', label: 'Layer Mask', menu: 'Layer', phase: 6 },
   { id: 'layer.clipping', label: 'Create Clipping Mask', menu: 'Layer', key: 'Mod+Alt+G', phase: 6 },
   { id: 'layer.smartObject', label: 'Convert to Smart Object', menu: 'Layer', sep: true, phase: 8 },
-  { id: 'layer.group', label: 'Group Layers', menu: 'Layer', key: 'Mod+G', sep: true, phase: 2 },
-  { id: 'layer.forward', label: 'Bring Forward', menu: 'Layer', submenu: 'Arrange', key: 'Mod+]', needsDoc: true, run: withDoc((d) => { const i = d.layers.findIndex((l) => l.id === d.activeLayerId); if (i >= 0) docCommands.moveLayer(d, d.activeLayerId!, i + 1); }) },
-  { id: 'layer.backward', label: 'Send Backward', menu: 'Layer', submenu: 'Arrange', key: 'Mod+[', needsDoc: true, run: withDoc((d) => { const i = d.layers.findIndex((l) => l.id === d.activeLayerId); if (i > 0) docCommands.moveLayer(d, d.activeLayerId!, i - 1); }) },
-  { id: 'layer.front', label: 'Bring to Front', menu: 'Layer', submenu: 'Arrange', key: 'Mod+Shift+]', needsDoc: true, run: withDoc((d) => d.activeLayerId && docCommands.moveLayer(d, d.activeLayerId, d.layers.length - 1)) },
-  { id: 'layer.back', label: 'Send to Back', menu: 'Layer', submenu: 'Arrange', key: 'Mod+Shift+[', needsDoc: true, run: withDoc((d) => d.activeLayerId && docCommands.moveLayer(d, d.activeLayerId, 0)) },
-  { id: 'layer.mergeDown', label: 'Merge Down', menu: 'Layer', key: 'Mod+E', sep: true, needsDoc: true, run: ed.mergeDown },
+  { id: 'layer.group', label: 'Group Layers', menu: 'Layer', key: 'Mod+G', sep: true, needsDoc: true, run: ed.groupSelectedLayers },
+  { id: 'layer.ungroup', label: 'Ungroup Layers', menu: 'Layer', key: 'Mod+Shift+G', needsDoc: true, enabled: () => !!ed.currentGroup(), run: ed.ungroupLayers },
+  { id: 'layer.link', label: 'Link / Unlink Layers', menu: 'Layer', needsDoc: true, run: ed.toggleLinkLayers },
+  { id: 'layer.forward', label: 'Bring Forward', menu: 'Layer', submenu: 'Arrange', key: 'Mod+]', sep: true, needsDoc: true, run: withDoc((d) => layerGroups.arrange(d, 'forward')) },
+  { id: 'layer.backward', label: 'Send Backward', menu: 'Layer', submenu: 'Arrange', key: 'Mod+[', needsDoc: true, run: withDoc((d) => layerGroups.arrange(d, 'backward')) },
+  { id: 'layer.front', label: 'Bring to Front', menu: 'Layer', submenu: 'Arrange', key: 'Mod+Shift+]', needsDoc: true, run: withDoc((d) => layerGroups.arrange(d, 'front')) },
+  { id: 'layer.back', label: 'Send to Back', menu: 'Layer', submenu: 'Arrange', key: 'Mod+Shift+[', needsDoc: true, run: withDoc((d) => layerGroups.arrange(d, 'back')) },
+  { id: 'layer.mergeDown', label: 'Merge Down / Merge Layers', menu: 'Layer', key: 'Mod+E', sep: true, needsDoc: true, run: ed.mergeDown },
   { id: 'layer.mergeVisible', label: 'Merge Visible', menu: 'Layer', key: 'Mod+Shift+E', needsDoc: true, run: ed.mergeVisible },
   { id: 'layer.flatten', label: 'Flatten Image', menu: 'Layer', needsDoc: true, run: ed.flatten },
 
@@ -255,6 +257,7 @@ export const COMMANDS: Command[] = [
 
   // Select
   { id: 'select.all', label: 'All', menu: 'Select', key: 'Mod+A', needsDoc: true, run: ed.selectAll },
+  { id: 'select.allLayers', label: 'All Layers', menu: 'Select', key: 'Mod+Alt+A', needsDoc: true, run: withDoc((d) => layerGroups.selectLayers(d, d.layers.filter((l) => !(l.locked && l.name === 'Background' && d.layers[0] === l)).map((l) => l.id))) },
   { id: 'select.deselect', label: 'Deselect', menu: 'Select', key: 'Mod+D', needsDoc: true, enabled: hasSel, run: ed.deselect },
   { id: 'select.reselect', label: 'Reselect', menu: 'Select', key: 'Mod+Shift+D', needsDoc: true, enabled: () => !!activeDocument()?.lastSelection, run: ed.reselect },
   { id: 'select.inverse', label: 'Inverse', menu: 'Select', key: 'Mod+Shift+I', needsDoc: true, enabled: hasSel, run: ed.inverse },

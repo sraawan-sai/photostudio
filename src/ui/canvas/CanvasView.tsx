@@ -6,7 +6,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   CanvasRenderer, getTool, snapValue, docCommands, unitsPerInch, niceTickStep, formatUnit, layerContentBounds, xform,
-  imageOps, selections, paint, nextRevision,
+  imageOps, selections, paint, nextRevision, layerGroups,
   type PSDocument, type Viewport, type Guide, type ToolId, type Rect, type TransformState, type Layer, type LayerPixels,
   type Selection, type SelectionMode,
 } from '@engine/index';
@@ -42,7 +42,7 @@ type Drag =
   | { kind: 'sample'; alt: boolean }
   | { kind: 'guide'; guide: Guide | null; orientation: 'h' | 'v'; from: number | null; pos: number; outside: boolean }
   /** Move tool: the layer follows the pointer by whole pixels; one history step on release */
-  | { kind: 'move'; layerId: string; from: { x: number; y: number }; x0: number; y0: number; bounds: Rect | null; dx: number; dy: number }
+  | { kind: 'move'; starts: { id: string; x0: number; y0: number }[]; from: { x: number; y: number }; bounds: Rect | null; dx: number; dy: number }
   /** Free Transform: drag a handle, the box (move) or outside it (rotate); always from the drag's start state */
   | { kind: 'xf-handle'; index: number; start: TransformState }
   | { kind: 'xf-move'; start: TransformState; from: { x: number; y: number } }
@@ -129,11 +129,22 @@ function snap45(from: Pt, to: Pt): Pt {
 }
 
 /** Topmost visible layer with a non-transparent pixel at a document point. */
+function unionBounds(list: (Rect | null)[]): Rect | null {
+  let r: Rect | null = null;
+  for (const b of list) {
+    if (!b) continue;
+    if (!r) { r = { ...b }; continue; }
+    const x1 = Math.max(r.x + r.width, b.x + b.width), y1 = Math.max(r.y + r.height, b.y + b.height);
+    r.x = Math.min(r.x, b.x); r.y = Math.min(r.y, b.y); r.width = x1 - r.x; r.height = y1 - r.y;
+  }
+  return r;
+}
+
 function layerAt(doc: PSDocument, x: number, y: number): Layer | null {
   const xi = Math.floor(x), yi = Math.floor(y);
   for (let i = doc.layers.length - 1; i >= 0; i--) {
     const l = doc.layers[i]!;
-    if (!l.visible || l.opacity <= 0) continue;
+    if (!doc.isLayerShown(l) || l.opacity <= 0) continue;
     const lx = xi - l.x, ly = yi - l.y;
     if (lx < 0 || ly < 0 || lx >= l.width || ly >= l.height) continue;
     if (l.pixels[(ly * l.width + lx) * 4 + 3]! > 0) return l;
@@ -192,7 +203,7 @@ export function CanvasView({ doc, vp }: { doc: PSDocument; vp: Viewport }) {
         showPixelGrid: p.showPixelGrid,
         colors: { pasteboard: cssVar('--bg-pasteboard', '#282828'), grid: p.gridColor, guide: p.guideColor, border: 'rgba(0,0,0,0.6)' },
         activeGuideId: drag.current?.kind === 'guide' ? drag.current.guide?.id : null,
-        transform: xt && xs ? { layerId: xs.layerId, matrix: xform.transformMatrix(xt), clip: xt.source } : null,
+        transform: xt && xs ? { layerIds: xs.layerIds, matrix: xform.transformMatrix(xt), clip: xt.source } : null,
         floating: floatRef.current,
       }, dpr);
       if (xt) drawTransformBox(ctx, dpr, xt);
@@ -442,8 +453,8 @@ export function CanvasView({ doc, vp }: { doc: PSDocument; vp: Viewport }) {
       drawCursor();
       return;
     }
-    if (layer.locked && !imageOps.isBackground(doc, layer)) { info(`"${layer.name}" is locked. Unlock it in the Layers panel to paint on it.`); return; }
-    if (!layer.visible) { info(`"${layer.name}" is hidden. Show it to paint on it.`); return; }
+    if (doc.isLayerLocked(layer) && !imageOps.isBackground(doc, layer)) { info(`"${layer.name}" is locked. Unlock it in the Layers panel to paint on it.`); return; }
+    if (!doc.isLayerShown(layer)) { info(`"${layer.name}" is hidden. Show it to paint on it.`); return; }
     const t = useTools.getState(), b = t.brush;
     let clone: import('@engine/index').StrokeOptions['clone'];
     if (tool === 'clone-stamp') {
@@ -784,7 +795,7 @@ export function CanvasView({ doc, vp }: { doc: PSDocument; vp: Viewport }) {
       case 'brush': case 'pencil': case 'eraser': case 'clone-stamp': startPaint(e, docPt); break;
       case 'gradient': {
         const layer = doc.layers.find((l) => l.id === doc.activeLayerId);
-        if (!layer || (layer.locked && !imageOps.isBackground(doc, layer)) || !layer.visible) { useInfo.getState().set({ message: 'Select a visible, unlocked layer for the gradient.' }); break; }
+        if (!layer || (doc.isLayerLocked(layer) && !imageOps.isBackground(doc, layer)) || !doc.isLayerShown(layer)) { useInfo.getState().set({ message: 'Select a visible, unlocked layer for the gradient.' }); break; }
         drag.current = { kind: 'gradient', start: docPt, cur: docPt };
         break;
       }
@@ -801,8 +812,8 @@ export function CanvasView({ doc, vp }: { doc: PSDocument; vp: Viewport }) {
           break;
         }
         if (!layer) break;
-        if (layer.locked && !imageOps.isBackground(doc, layer)) { useInfo.getState().set({ message: `"${layer.name}" is locked.` }); break; }
-        if (!layer.visible) { useInfo.getState().set({ message: `"${layer.name}" is hidden.` }); break; }
+        if (doc.isLayerLocked(layer) && !imageOps.isBackground(doc, layer)) { useInfo.getState().set({ message: `"${layer.name}" is locked.` }); break; }
+        if (!doc.isLayerShown(layer)) { useInfo.getState().set({ message: `"${layer.name}" is hidden.` }); break; }
         if (!paint.paintMask(doc, layer, mask, fgColor(), o.opacity / 100, 'Paint Bucket')) useInfo.getState().set({ message: 'Nothing to fill there (outside the selection?).' });
         break;
       }
@@ -828,14 +839,15 @@ export function CanvasView({ doc, vp }: { doc: PSDocument; vp: Viewport }) {
         // Auto-Select (or Ctrl-click) picks the topmost layer with pixels under the pointer
         if (useTools.getState().moveAutoSelect !== (e.ctrlKey || e.metaKey)) {
           const hit = layerAt(doc, docPt.x, docPt.y);
-          if (hit && hit.id !== doc.activeLayerId) docCommands.setActiveLayer(doc, hit.id);
+          // a layer that is already selected keeps the selection, so all the selected layers move
+          if (hit && !doc.selectedLayers().includes(hit)) docCommands.setActiveLayer(doc, hit.id);
         }
         const layer = doc.layers.find((l) => l.id === doc.activeLayerId);
         if (!layer) break;
         if (doc.selection) {
           // move (Alt: copy) the selected pixels; allowed on the Background layer too, as in Photoshop
-          if (layer.locked && !imageOps.isBackground(doc, layer)) { useInfo.getState().set({ message: `"${layer.name}" is locked.` }); break; }
-          if (!layer.visible) { useInfo.getState().set({ message: `"${layer.name}" is hidden. Show it to move it.` }); break; }
+          if (doc.isLayerLocked(layer) && !imageOps.isBackground(doc, layer)) { useInfo.getState().set({ message: `"${layer.name}" is locked.` }); break; }
+          if (!doc.isLayerShown(layer)) { useInfo.getState().set({ message: `"${layer.name}" is hidden. Show it to move it.` }); break; }
           const piece = imageOps.copyPixels(doc, layer);
           if (!piece) { useInfo.getState().set({ message: `The selected area of "${layer.name}" is empty.` }); break; }
           const duplicate = e.altKey;
@@ -847,10 +859,15 @@ export function CanvasView({ doc, vp }: { doc: PSDocument; vp: Viewport }) {
           drag.current = { kind: 'float', layerId: layer.id, piece, from: docPt, dx: 0, dy: 0, duplicate };
           break;
         }
-        if (imageOps.isBackground(doc, layer)) { useInfo.getState().set({ message: 'The Background layer cannot be moved. Select an area first (Ctrl+A) to move its pixels, or duplicate it (Ctrl+J).' }); break; }
-        if (layer.locked) { useInfo.getState().set({ message: `"${layer.name}" is locked. Unlock it in the Layers panel to move it.` }); break; }
-        if (!layer.visible) { useInfo.getState().set({ message: `"${layer.name}" is hidden. Show it to move it.` }); break; }
-        drag.current = { kind: 'move', layerId: layer.id, from: docPt, x0: layer.x, y0: layer.y, bounds: layerContentBounds(layer), dx: 0, dy: 0 };
+        // the selected layers and the layers linked to them move together
+        const moving = layerGroups.movingLayers(doc);
+        const blocked = moving.find((l) => imageOps.isBackground(doc, l))
+          ? 'The Background layer cannot be moved. Select an area first (Ctrl+A) to move its pixels, or duplicate it (Ctrl+J).'
+          : moving.find((l) => doc.isLayerLocked(l)) ? `"${moving.find((l) => doc.isLayerLocked(l))!.name}" is locked. Unlock it in the Layers panel to move it.`
+          : moving.find((l) => !doc.isLayerShown(l)) ? `"${moving.find((l) => !doc.isLayerShown(l))!.name}" is hidden. Show it to move it.`
+          : null;
+        if (blocked) { useInfo.getState().set({ message: blocked }); break; }
+        drag.current = { kind: 'move', starts: moving.map((l) => ({ id: l.id, x0: l.x, y0: l.y })), from: docPt, bounds: unionBounds(moving.map(layerContentBounds)), dx: 0, dy: 0 };
         break;
       }
       case 'lasso': case 'lasso-poly': {
@@ -1050,8 +1067,7 @@ export function CanvasView({ doc, vp }: { doc: PSDocument; vp: Viewport }) {
         if (!e.shiftKey || dy !== 0) dy = snapOffset('h', d.bounds.y, d.bounds.height, dy);
       }
       d.dx = Math.round(dx); d.dy = Math.round(dy);
-      const layer = doc.getLayer(d.layerId);
-      if (layer) { layer.x = d.x0 + d.dx; layer.y = d.y0 + d.dy; }
+      for (const st of d.starts) { const l = doc.getLayer(st.id); if (l) { l.x = st.x0 + d.dx; l.y = st.y0 + d.dy; } }
       useInfo.getState().set({ message: `Move: ${d.dx >= 0 ? '+' : ''}${d.dx}, ${d.dy >= 0 ? '+' : ''}${d.dy} px` });
     } else if (d.kind === 'xf-handle' || d.kind === 'xf-move' || d.kind === 'xf-rotate') {
       const docPt = vp.screenToDoc(pt);
@@ -1083,9 +1099,9 @@ export function CanvasView({ doc, vp }: { doc: PSDocument; vp: Viewport }) {
     drag.current = null;
     if (d.kind === 'zoom-scrub' && !d.moved) { if (d.alt) vp.zoomOut(d.anchor); else vp.zoomIn(d.anchor); }
     if (d.kind === 'move') {
-      const layer = doc.getLayer(d.layerId);
-      if (layer) { layer.x = d.x0; layer.y = d.y0; } // restore, then apply through history
-      docCommands.translateLayer(doc, d.layerId, d.dx, d.dy);
+      for (const st of d.starts) { const l = doc.getLayer(st.id); if (l) { l.x = st.x0; l.y = st.y0; } } // restore, then apply through history
+      if (d.starts.length === 1) docCommands.translateLayer(doc, d.starts[0]!.id, d.dx, d.dy);
+      else layerGroups.translateLayers(doc, d.starts.map((st) => st.id), d.dx, d.dy);
       useInfo.getState().set({ message: '' });
     }
     if (d.kind === 'paint') {

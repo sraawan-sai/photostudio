@@ -5,8 +5,8 @@
  * represent today (8-bit RGBA raster layers). Anything that has to change on the
  * way in is reported in `issues`, per layer, so the UI can tell the user:
  *
- * - groups are dissolved: their layers are kept, group visibility and opacity
- *   are folded into them;
+ * - groups are kept (name, visibility, opacity, lock, open/closed); a group blend
+ *   mode other than Pass Through is shown as Pass Through;
  * - layer masks are applied to the layer's alpha, so the image looks the same;
  * - text, shape and smart-object layers keep their rendered pixels but are no
  *   longer editable as such;
@@ -16,7 +16,8 @@
  * Unsupported files (non-RGB, non-8-bit) are refused, never silently converted.
  */
 import { readPsd, type Layer as PsdLayer, type Psd, type LayerMaskData } from 'ag-psd';
-import { PSDocument, type RasterLayer } from '../document/Document';
+import { PSDocument, type RasterLayer, type LayerGroup } from '../document/Document';
+import { uid } from '../util/id';
 import type { BlendMode } from '../document/types';
 import type { PsdIssue } from './psd';
 
@@ -35,8 +36,8 @@ export interface PsdImportResult {
   issues: PsdIssue[];
 }
 
-/** Group state inherited by the layers inside it. */
-interface Inherited { hidden: boolean; opacity: number; path: string }
+/** Where a layer sits: its group, and the group path for messages. */
+interface Inherited { groupId?: string; path: string }
 
 export function importPsd(bytes: Uint8Array, name: string): PsdImportResult {
   let psd: Psd;
@@ -67,25 +68,37 @@ export function importPsd(bytes: Uint8Array, name: string): PsdImportResult {
   const issues: PsdIssue[] = [];
   const warn = (message: string) => issues.push({ level: 'warning', message });
   const layers: RasterLayer[] = [];
+  const groups: LayerGroup[] = [];
 
   const visit = (list: PsdLayer[], inh: Inherited) => {
     for (const l of list) { // bottom → top, same order as the document model
       const label = inh.path + (l.name ?? 'Layer');
       if (l.children) {
-        warn(`Group "${label}" was ungrouped; its layers were kept${l.opacity !== undefined && l.opacity < 1 ? ' and its opacity applied to them' : ''}.`);
-        visit(l.children, { hidden: inh.hidden || !!l.hidden, opacity: inh.opacity * (l.opacity ?? 1), path: `${label} / ` });
+        const g: LayerGroup = {
+          id: uid('group'), name: l.name ?? 'Group', visible: !l.hidden, locked: !!l.protected?.all,
+          opacity: clamp01(l.opacity ?? 1), collapsed: l.opened === false, ...(inh.groupId ? { parentId: inh.groupId } : {}),
+        };
+        groups.push(g);
+        const bm = l.blendMode ?? 'pass through';
+        if (bm !== 'pass through' && bm !== 'normal') warn(`Group "${label}" uses the "${bm}" blend mode; it shows as Pass Through.`);
+        if (l.mask && !l.mask.disabled) warn(`The mask on group "${label}" was not imported.`);
+        if (l.effects && Object.values(l.effects).some((v) => v && typeof v === 'object')) warn(`Layer effects on group "${label}" were not imported (they arrive in Phase 6).`);
+        visit(l.children, { groupId: g.id, path: `${label} / ` });
         continue;
       }
       if (l.adjustment) {
         warn(`Adjustment layer "${label}" (${l.adjustment.type}) was not imported: adjustment layers arrive in Phase 7.`);
         continue;
       }
-      layers.push(toRaster(doc, l, inh, label, warn));
+      const r = toRaster(doc, l, label, warn);
+      if (inh.groupId) r.groupId = inh.groupId;
+      if (l.linkGroup && l.linkGroupEnabled !== false) r.linkId = `link-${l.linkGroup}`;
+      layers.push(r);
     }
   };
 
   if (psd.children?.length && !isFlatPlaceholder(psd.children)) {
-    visit(psd.children, { hidden: false, opacity: 1, path: '' });
+    visit(psd.children, { path: '' });
   } else if (psd.imageData) {
     // Flat PSD (no layer section): the composite is the only image.
     const bg = doc.createRasterLayer('Background');
@@ -102,6 +115,7 @@ export function importPsd(bytes: Uint8Array, name: string): PsdImportResult {
   }
 
   doc.layers = layers;
+  doc.groups = groups;
   doc.activeLayerId = layers[layers.length - 1]!.id;
   doc.guides = (psd.imageResources?.gridAndGuidesInformation?.guides ?? []).map((g, i) => ({
     id: `guide-${i + 1}`, orientation: g.direction === 'horizontal' ? 'h' as const : 'v' as const, position: g.location,
@@ -113,15 +127,15 @@ export function importPsd(bytes: Uint8Array, name: string): PsdImportResult {
   return { doc, issues };
 }
 
-function toRaster(doc: PSDocument, l: PsdLayer, inh: Inherited, label: string, warn: (m: string) => void): RasterLayer {
+function toRaster(doc: PSDocument, l: PsdLayer, label: string, warn: (m: string) => void): RasterLayer {
   // keep the layer's own bounds: content past the canvas edge is preserved, as in Photoshop
   const img = l.imageData && l.imageData.width > 0 && l.imageData.height > 0 ? l.imageData : null;
   const layer = img
     ? doc.createRasterLayer(l.name ?? 'Layer', { x: l.left ?? 0, y: l.top ?? 0, width: img.width, height: img.height })
     : doc.createRasterLayer(l.name ?? 'Layer');
   if (img) layer.pixels.set(img.data);
-  layer.visible = !(inh.hidden || l.hidden);
-  layer.opacity = clamp01((l.opacity ?? 1) * (l.fillOpacity ?? 1) * inh.opacity);
+  layer.visible = !l.hidden;
+  layer.opacity = clamp01((l.opacity ?? 1) * (l.fillOpacity ?? 1));
   layer.locked = !!l.protected?.all;
 
   const bm = l.blendMode ?? 'normal';

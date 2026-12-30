@@ -1,5 +1,5 @@
 /** Global shortcut dispatcher: maps key events to commands via the (customisable) keymap. */
-import { eventToAccelerator, TOOLS, docCommands, imageOps, selections } from '@engine/index';
+import { eventToAccelerator, TOOLS, docCommands, imageOps, selections, layerGroups } from '@engine/index';
 import { bgColor } from './editCommands';
 import { useTransform } from '../store/transformStore';
 import { useCrop, canvasKeyHandlers } from '../store/canvasToolStore';
@@ -81,17 +81,19 @@ export function installKeyboard(): () => void {
     }
     if (arrow && !isTyping(e.target) && toolNow === 'move') {
       const doc = activeDocument(), layer = doc?.layers.find((l) => l.id === doc.activeLayerId);
-      if (doc?.selection && layer && layer.visible && (!layer.locked || imageOps.isBackground(doc, layer))) {
+      if (doc?.selection && layer && doc.isLayerShown(layer) && (!doc.isLayerLocked(layer) || imageOps.isBackground(doc, layer))) {
         e.preventDefault();
         const piece = imageOps.copyPixels(doc, layer);
         const [dx, dy] = nudge(arrow[2]!, arrow[1] ? 10 : 1);
         if (piece) imageOps.moveSelectedPixels(doc, layer, piece, dx, dy, bgColor(), false);
         return;
       }
-      if (doc && layer && !layer.locked && layer.visible) {
+      const moving = doc ? layerGroups.movingLayers(doc) : [];
+      if (doc && layer && moving.length && moving.every((l) => !doc.isLayerLocked(l) && doc.isLayerShown(l))) {
         e.preventDefault();
         const [dx, dy] = nudge(arrow[2]!, arrow[1] ? 10 : 1);
-        docCommands.translateLayer(doc, layer.id, dx, dy, 'Nudge');
+        if (moving.length === 1) docCommands.translateLayer(doc, moving[0]!.id, dx, dy, 'Nudge');
+        else layerGroups.translateLayers(doc, moving.map((l) => l.id), dx, dy, 'Nudge');
         return;
       }
     }

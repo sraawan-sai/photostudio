@@ -1,6 +1,7 @@
 export * from './document/types';
 export * from './document/Document';
 export * as docCommands from './document/commands';
+export * as layerGroups from './document/layerGroups';
 export * as imageOps from './document/imageOps';
 export * as selections from './document/selection';
 export type { Selection, SelectionMode } from './document/selection';

@@ -8,7 +8,7 @@
  * after; pixel buffers are replaced, never edited in place, so snapshots only
  * hold references.
  */
-import { compositeLayer, compositeNormal, nextRevision, fillRGBA, type PSDocument, type Layer, type Rect } from './Document';
+import { compositeLayer, compositeNormal, nextRevision, fillRGBA, type PSDocument, type Layer, type LayerGroup, type Rect } from './Document';
 import type { Guide } from './types';
 import type { LayerPixels } from './commands';
 import { setLayerPixels } from './commands';
@@ -28,6 +28,8 @@ interface DocState {
   guides: Guide[];
   selection: Selection | null;
   activeLayerId: string | null;
+  groups: LayerGroup[];
+  groupFields: LayerGroup[];
 }
 
 function capture(doc: PSDocument): DocState {
@@ -38,16 +40,28 @@ function capture(doc: PSDocument): DocState {
     guides: doc.guides.map((g) => ({ ...g })),
     selection: doc.selection,
     activeLayerId: doc.activeLayerId,
+    groups: doc.groups.slice(),
+    groupFields: doc.groups.map((g) => ({ ...g })),
   };
 }
 
 function restore(doc: PSDocument, s: DocState, resized: boolean): void {
   doc.width = s.width; doc.height = s.height; doc.resolution = s.resolution;
   doc.layers = s.layers.slice();
-  s.layers.forEach((l, i) => { Object.assign(l, s.fields[i]); l.revision = nextRevision(); });
+  s.layers.forEach((l, i) => {
+    const f = s.fields[i]!;
+    Object.assign(l, f);
+    if (!('groupId' in f)) delete l.groupId;
+    if (!('linkId' in f)) delete l.linkId;
+    l.revision = nextRevision();
+  });
   doc.guides = s.guides.map((g) => ({ ...g }));
   doc.selection = s.selection;
   doc.activeLayerId = s.activeLayerId;
+  doc.selectedLayerIds = s.activeLayerId ? [s.activeLayerId] : [];
+  doc.activeGroupId = null;
+  doc.groups = s.groups.slice();
+  s.groups.forEach((g, i) => { const f = s.groupFields[i]!; Object.assign(g, f); if (!('parentId' in f)) delete g.parentId; });
   doc.touch(resized ? 'size' : 'layers', true);
 }
 
@@ -411,21 +425,47 @@ export function mergeDown(doc: PSDocument, id: string): string | null {
 }
 
 /** Composite visible layers into one buffer covering all of them (Merge Visible keeps pixels past the canvas). */
-function compositeVisible(layers: Layer[]): { rect: Rect; pixels: Uint8ClampedArray } | null {
-  const vis = layers.filter((l) => l.visible && l.opacity > 0);
+function compositeVisible(doc: PSDocument, layers: Layer[]): { rect: Rect; pixels: Uint8ClampedArray } | null {
+  const vis = layers.filter((l) => doc.isLayerShown(l) && shownOpacity(doc, l) > 0);
   if (!vis.length) return null;
   const rect = vis.slice(1).reduce<Rect>((r, l) => union(r, l), { x: vis[0]!.x, y: vis[0]!.y, width: vis[0]!.width, height: vis[0]!.height });
   if (rect.width * rect.height > 30000 * 30000) return null;
   const px = new Uint8ClampedArray(rect.width * rect.height * 4);
-  for (const l of vis) blit(px, rect.width, rect.height, l.pixels, l.width, l.height, l.x - rect.x, l.y - rect.y, false, l.opacity);
+  for (const l of vis) blit(px, rect.width, rect.height, l.pixels, l.width, l.height, l.x - rect.x, l.y - rect.y, false, shownOpacity(doc, l));
   return { rect, pixels: px };
+}
+
+/** A layer's opacity times the opacity of the groups it is in. */
+function shownOpacity(doc: PSDocument, l: Layer): number {
+  return doc.groupChain(l.groupId).reduce((o, g) => o * g.opacity, l.opacity);
+}
+
+/** Layer › Merge Layers (Ctrl+E with several layers selected): into the bottom one of them. Hidden ones are dropped. */
+export function mergeLayers(doc: PSDocument, ids: string[]): string | null {
+  const layers = doc.layers.filter((l) => ids.includes(l.id));
+  if (layers.length < 2) return 'Select at least two layers to merge.';
+  const target = layers[0]!;
+  if (doc.isLayerLocked(target) && !isBackground(doc, target)) return `"${target.name}" is locked.`;
+  const c = compositeVisible(doc, layers);
+  docChange(doc, 'Merge Layers', () => {
+    if (c) {
+      const r = isBackground(doc, target) ? { x: 0, y: 0, width: doc.width, height: doc.height } : c.rect;
+      const px = r === c.rect ? c.pixels : new Uint8ClampedArray(r.width * r.height * 4);
+      if (r !== c.rect) blit(px, r.width, r.height, c.pixels, c.rect.width, c.rect.height, c.rect.x, c.rect.y, true);
+      Object.assign(target, { pixels: px, x: r.x, y: r.y, width: r.width, height: r.height, opacity: 1, visible: true });
+    }
+    const gone = new Set(layers.slice(1));
+    doc.layers = doc.layers.filter((l) => !gone.has(l));
+    doc.activeLayerId = target.id;
+  });
+  return null;
 }
 
 /** Layer › Merge Visible (Shift+Ctrl+E): visible layers become one; hidden layers stay as they are. */
 export function mergeVisible(doc: PSDocument): string | null {
-  const vis = doc.layers.filter((l) => l.visible);
+  const vis = doc.layers.filter((l) => doc.isLayerShown(l));
   if (vis.length < 2) return 'Merge Visible needs at least two visible layers.';
-  const c = compositeVisible(doc.layers);
+  const c = compositeVisible(doc, doc.layers);
   if (!c) return 'There is nothing visible to merge.';
   docChange(doc, 'Merge Visible', () => {
     const target = vis[0]!; // keeps the bottom visible layer's name and place
@@ -433,7 +473,9 @@ export function mergeVisible(doc: PSDocument): string | null {
     const px = r === c.rect ? c.pixels : new Uint8ClampedArray(r.width * r.height * 4);
     if (r !== c.rect) blit(px, r.width, r.height, c.pixels, c.rect.width, c.rect.height, c.rect.x, c.rect.y, true);
     Object.assign(target, { pixels: px, x: r.x, y: r.y, width: r.width, height: r.height, opacity: 1, blendMode: 'normal' as const });
-    doc.layers = doc.layers.filter((l) => !l.visible || l === target);
+    const merged = new Set(vis);
+    doc.layers = doc.layers.filter((l) => !merged.has(l) || l === target);
+    delete target.groupId; // the merged result sits at the top level
     doc.activeLayerId = target.id;
   });
   return null;
@@ -444,10 +486,13 @@ export function flatten(doc: PSDocument): void {
   docChange(doc, 'Flatten Image', () => {
     const W = doc.width, H = doc.height, px = new Uint8ClampedArray(W * H * 4);
     fillRGBA(px, 255, 255, 255, 255);
-    for (const l of doc.layers) if (l.visible && l.opacity > 0) compositeLayer(px, W, H, l);
+    // the full composite (with groups) laid over white
+    const top = doc.composite();
+    compositeLayer(px, W, H, { ...doc.createRasterLayer('t'), pixels: top, x: 0, y: 0, width: W, height: H });
     const bg = doc.createRasterLayer('Background');
     bg.pixels = px; bg.locked = true;
     doc.layers = [bg];
+    doc.groups = [];
     doc.activeLayerId = bg.id;
   });
 }

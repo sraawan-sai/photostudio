@@ -7,7 +7,7 @@
  * its `revision` changes. Phase 2 swaps this for a tiled WebGL/WebGPU renderer
  * behind the same `render()` contract.
  */
-import type { PSDocument, Layer } from '../document/Document';
+import type { PSDocument, Layer, LayerNode } from '../document/Document';
 import type { Viewport } from '../view/Viewport';
 
 export interface RenderOptions {
@@ -20,8 +20,8 @@ export interface RenderOptions {
   colors: { pasteboard: string; grid: string; guide: string; border: string };
   /** guide id currently being dragged (drawn highlighted) */
   activeGuideId?: string | null;
-  /** Free Transform preview: draw this layer's `clip` rectangle through `matrix` (document → document). */
-  transform?: { layerId: string; matrix: [number, number, number, number, number, number]; clip: { x: number; y: number; width: number; height: number } } | null;
+  /** Free Transform preview: draw these layers' `clip` rectangle through `matrix` (document → document). */
+  transform?: { layerIds: string[]; matrix: [number, number, number, number, number, number]; clip: { x: number; y: number; width: number; height: number } } | null;
   /**
    * Moving selected pixels: draw `base` (the layer with the selection cut out) in place of the
    * layer, then `piece` at (x, y), both at the layer's place in the stack.
@@ -43,6 +43,56 @@ function makeCanvas(w: number, h: number): AnyCanvas {
 export class CanvasRenderer {
   private cache = new Map<string, LayerCache>();
   private checker: CanvasPattern | null = null;
+  /** document-sized scratch canvases for groups below 100 % opacity, one per nesting depth */
+  private groupCanvases: AnyCanvas[] = [];
+
+  private groupCanvas(doc: PSDocument, depth: number): AnyCanvas {
+    let c = this.groupCanvases[depth];
+    if (!c || c.width !== doc.width || c.height !== doc.height) { c = makeCanvas(doc.width, doc.height); this.groupCanvases[depth] = c; }
+    return c;
+  }
+
+  /** Draw layers and groups (bottom → top) into a context already set up in document coordinates. */
+  private drawNodes(ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D, doc: PSDocument, nodes: LayerNode[], opt: RenderOptions, depth: number): void {
+    for (const n of nodes) {
+      if (n.type === 'group') {
+        const g = n.group;
+        if (!g.visible || g.opacity <= 0) continue;
+        if (g.opacity >= 1) { this.drawNodes(ctx, doc, n.children, opt, depth); continue; }
+        // a group below 100 % is flattened on its own first, then blended at the group's opacity
+        const off = this.groupCanvas(doc, depth);
+        const octx = off.getContext('2d') as CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
+        octx.setTransform(1, 0, 0, 1, 0, 0);
+        octx.globalAlpha = 1;
+        octx.clearRect(0, 0, off.width, off.height);
+        octx.imageSmoothingEnabled = false;
+        this.drawNodes(octx, doc, n.children, opt, depth + 1);
+        ctx.globalAlpha = g.opacity;
+        ctx.globalCompositeOperation = 'source-over';
+        ctx.drawImage(off as CanvasImageSource, 0, 0);
+        continue;
+      }
+      const layer = n.layer;
+      if (!layer.visible || layer.opacity <= 0) continue;
+      ctx.globalAlpha = layer.opacity;
+      ctx.globalCompositeOperation = 'source-over'; // full blend modes: Phase 6 (GPU compositor)
+      const t = opt.transform?.layerIds.includes(layer.id) ? opt.transform : null;
+      if (t) {
+        ctx.save();
+        ctx.transform(...t.matrix);
+        ctx.beginPath(); ctx.rect(t.clip.x, t.clip.y, t.clip.width, t.clip.height); ctx.clip();
+        ctx.imageSmoothingEnabled = true;
+        ctx.drawImage(this.layerCanvas(doc, layer) as CanvasImageSource, layer.x, layer.y);
+        ctx.restore();
+      } else if (opt.floating?.layerId === layer.id) {
+        const f = opt.floating;
+        ctx.drawImage(f.base, f.baseX, f.baseY);
+        ctx.drawImage(f.piece, f.x, f.y);
+      } else {
+        ctx.drawImage(this.layerCanvas(doc, layer) as CanvasImageSource, layer.x, layer.y);
+      }
+    }
+  }
 
   private layerCanvas(doc: PSDocument, layer: Layer): AnyCanvas {
     let entry = this.cache.get(layer.id);
@@ -123,26 +173,7 @@ export class CanvasRenderer {
     // layers are clipped to the canvas; content past the edge is kept but not shown
     ctx.save();
     ctx.beginPath(); ctx.rect(0, 0, doc.width, doc.height); ctx.clip();
-    for (const layer of doc.layers) {
-      if (!layer.visible || layer.opacity <= 0) continue;
-      ctx.globalAlpha = layer.opacity;
-      ctx.globalCompositeOperation = 'source-over'; // full blend modes: Phase 6 (GPU compositor)
-      const t = opt.transform?.layerId === layer.id ? opt.transform : null;
-      if (t) {
-        ctx.save();
-        ctx.transform(...t.matrix);
-        ctx.beginPath(); ctx.rect(t.clip.x, t.clip.y, t.clip.width, t.clip.height); ctx.clip();
-        ctx.imageSmoothingEnabled = true;
-        ctx.drawImage(this.layerCanvas(doc, layer) as CanvasImageSource, layer.x, layer.y);
-        ctx.restore();
-      } else if (opt.floating?.layerId === layer.id) {
-        const f = opt.floating;
-        ctx.drawImage(f.base, f.baseX, f.baseY);
-        ctx.drawImage(f.piece, f.x, f.y);
-      } else {
-        ctx.drawImage(this.layerCanvas(doc, layer) as CanvasImageSource, layer.x, layer.y);
-      }
-    }
+    this.drawNodes(ctx, doc, doc.layerTree(), opt, 0);
     ctx.restore();
     ctx.globalAlpha = 1;
 

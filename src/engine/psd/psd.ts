@@ -7,7 +7,7 @@
  * returned by `psdExportIssues` so the UI can tell the user before saving.
  */
 import { writePsdUint8Array, type BlendMode as PsdBlendMode, type Layer as PsdLayer, type Psd } from 'ag-psd';
-import type { PSDocument } from '../document/Document';
+import type { PSDocument, LayerNode } from '../document/Document';
 import type { BlendMode } from '../document/types';
 
 const BLEND: Record<BlendMode, PsdBlendMode> = {
@@ -41,17 +41,33 @@ export function psdExportIssues(doc: PSDocument): PsdIssue[] {
   return issues;
 }
 
-/** Build the ag-psd document. Layers are bottom → top in both models. */
+/** Build the ag-psd document. Layers are bottom → top in both models; groups become PSD groups. */
 export function buildPsd(doc: PSDocument): Psd {
-  const children: PsdLayer[] = doc.layers.map((l) => ({
-    name: l.name,
-    top: l.y, left: l.x, right: l.x + l.width, bottom: l.y + l.height,
-    opacity: l.opacity,
-    hidden: !l.visible,
-    blendMode: BLEND[l.blendMode],
-    ...(l.locked ? { protected: { all: true } } : {}),
-    imageData: { data: new Uint8ClampedArray(l.pixels), width: l.width, height: l.height },
-  }));
+  // linked layers share a link-group number in the file
+  const linkNo = new Map<string, number>();
+  for (const l of doc.layers) if (l.linkId && !linkNo.has(l.linkId)) linkNo.set(l.linkId, linkNo.size + 1);
+  const toPsd = (nodes: LayerNode[]): PsdLayer[] => nodes.map((n): PsdLayer => {
+    if (n.type === 'group') {
+      const g = n.group;
+      return {
+        name: g.name, opacity: g.opacity, hidden: !g.visible, opened: !g.collapsed, blendMode: 'pass through',
+        ...(g.locked ? { protected: { all: true } } : {}),
+        children: toPsd(n.children),
+      };
+    }
+    const l = n.layer;
+    return {
+      name: l.name,
+      top: l.y, left: l.x, right: l.x + l.width, bottom: l.y + l.height,
+      opacity: l.opacity,
+      hidden: !l.visible,
+      blendMode: BLEND[l.blendMode],
+      ...(l.locked ? { protected: { all: true } } : {}),
+      ...(l.linkId ? { linkGroup: linkNo.get(l.linkId)!, linkGroupEnabled: true } : {}),
+      imageData: { data: new Uint8ClampedArray(l.pixels), width: l.width, height: l.height },
+    };
+  });
+  const children = toPsd(doc.layerTree());
 
   return {
     width: doc.width,

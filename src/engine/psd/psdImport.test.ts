@@ -73,7 +73,7 @@ describe('PSD import', () => {
     expect(Array.from(c.subarray(i, i + 4))).toEqual([255, 0, 0, 255]);
   });
 
-  it('dissolves groups, keeping their layers and folding in visibility and opacity', () => {
+  it('keeps groups: name, visibility, opacity, nesting, open/closed', () => {
     const { doc, issues } = importPsd(psdBytes([
       { name: 'Base', imageData: solid(W, H, 0, 0, 255), left: 0, top: 0, right: W, bottom: H },
       {
@@ -83,9 +83,39 @@ describe('PSD import', () => {
       },
     ]), 'c.psd');
     expect(doc!.layers.map((l) => l.name)).toEqual(['Base', 'Inner']);
-    expect(doc!.layers[1]!.opacity).toBeCloseTo(0.25, 2);
-    expect(doc!.layers[1]!.visible).toBe(false);
-    expect(issues.some((i) => i.message.includes('Group "Group" was ungrouped'))).toBe(true);
+    const inner = doc!.layers[1]!, g = doc!.getGroup(inner.groupId)!;
+    expect(g.name).toBe('Group');
+    expect(g.opacity).toBeCloseTo(0.5, 2);
+    expect(g.visible).toBe(false);
+    expect(inner.opacity).toBeCloseTo(0.5, 2);
+    expect(inner.visible).toBe(true);
+    expect(doc!.isLayerShown(inner)).toBe(false);
+    expect(issues.some((i) => i.message.includes('ungrouped'))).toBe(false);
+  });
+
+  it('groups, nesting and links survive a save and reopen', async () => {
+    const d = new PSDocument({ name: 'g', width: W, height: H, resolution: 72, colorMode: 'RGB', bitDepth: 8, background: 'white' });
+    const { addLayer } = await import('../document/commands');
+    const lg = await import('../document/layerGroups');
+    const a = addLayer(d, 'A'), b = addLayer(d, 'B'), c = addLayer(d, 'C');
+    a.pixels.fill(200); b.pixels.fill(100);
+    const inner = lg.groupLayers(d, [a.id, b.id])!;
+    const outer = lg.groupLayers(d, [a.id, b.id, c.id])!;
+    lg.setGroupProps(d, outer.id, { opacity: 0.4, collapsed: true });
+    lg.toggleLink(d, [a.id, c.id]);
+    const back = importPsd(exportPsdBytes(d), 'g.psd').doc!;
+    expect(back.layers.map((l) => l.name)).toEqual(['Background', 'A', 'B', 'C']);
+    const [, ba, bb, bc] = back.layers;
+    const bInner = back.getGroup(ba!.groupId)!, bOuter = back.getGroup(bInner.parentId)!;
+    expect([bInner.name, bOuter.name]).toEqual([inner.name, outer.name]);
+    expect(bb!.groupId).toBe(bInner.id);
+    expect(bc!.groupId).toBe(bOuter.id);
+    expect(bOuter.opacity).toBeCloseTo(0.4, 2);
+    expect(bOuter.collapsed).toBe(true);
+    expect(ba!.linkId).toBeDefined();
+    expect(ba!.linkId).toBe(bc!.linkId);
+    expect(bb!.linkId).toBeUndefined();
+    expect(Array.from(back.composite())).toEqual(Array.from(d.composite()));
   });
 
   it('applies layer masks to alpha and says so', () => {

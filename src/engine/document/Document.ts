@@ -35,9 +35,33 @@ export interface RasterLayer {
   pixels: Uint8ClampedArray;
   /** bumps on every pixel change so caches/thumbnails know to refresh */
   revision: number;
+  /** innermost layer group this layer is in (see `PSDocument.groups`); layers of a group sit next to each other */
+  groupId?: string;
+  /** layers with the same link id move and transform together */
+  linkId?: string;
 }
 
 export type Layer = RasterLayer;
+
+/**
+ * A layer group (folder). Groups hold no pixels: a layer belongs to a group through its `groupId`,
+ * and groups nest through `parentId`. A group with no layers is not shown or saved.
+ */
+export interface LayerGroup {
+  id: string;
+  name: string;
+  visible: boolean;
+  locked: boolean;
+  opacity: number; // 0..1, applied to the group's composited contents
+  /** closed in the Layers panel */
+  collapsed: boolean;
+  parentId?: string;
+}
+
+/** The layer stack as a tree, bottom → top (built from the flat `layers` list). */
+export type LayerNode =
+  | { type: 'layer'; layer: RasterLayer }
+  | { type: 'group'; group: LayerGroup; children: LayerNode[] };
 
 export interface LayerSnapshot {
   id: string;
@@ -52,6 +76,8 @@ export interface LayerSnapshot {
   width: number;
   height: number;
   revision: number;
+  groupId?: string;
+  linkId?: string;
 }
 
 export interface Rect { x: number; y: number; width: number; height: number }
@@ -77,6 +103,11 @@ export class PSDocument {
 
   layers: Layer[] = []; // bottom → top
   activeLayerId: string | null = null;
+  /** layers selected together in the Layers panel; only counts while it includes the active layer */
+  selectedLayerIds: string[] = [];
+  /** set while a group row (rather than a layer) is the one picked in the Layers panel */
+  activeGroupId: string | null = null;
+  groups: LayerGroup[] = [];
   guides: Guide[] = [];
   /** current pixel selection (null = none); replaced, never mutated */
   selection: Selection | null = null;
@@ -133,6 +164,62 @@ export class PSDocument {
     return this.layers.find((l) => l.id === id);
   }
 
+  getGroup(id: string | undefined | null): LayerGroup | undefined {
+    return id ? this.groups.find((g) => g.id === id) : undefined;
+  }
+
+  /** The selected layers, bottom → top. Falls back to the active layer alone. */
+  selectedLayers(): Layer[] {
+    const active = this.activeLayerId;
+    if (!active) return [];
+    const ids = new Set(this.selectedLayerIds);
+    if (!ids.has(active)) ids.clear();
+    ids.add(active);
+    return this.layers.filter((l) => ids.has(l.id));
+  }
+
+  /** Groups from the innermost (the layer's own) outwards. */
+  groupChain(layerOrGroupId: string | undefined): LayerGroup[] {
+    const out: LayerGroup[] = [];
+    let g = this.getGroup(layerOrGroupId);
+    while (g && !out.includes(g)) { out.push(g); g = this.getGroup(g.parentId); }
+    return out;
+  }
+
+  /** Visible itself and in every group around it. */
+  isLayerShown(l: Layer): boolean {
+    return l.visible && this.groupChain(l.groupId).every((g) => g.visible);
+  }
+
+  /** Locked itself or through a group around it. */
+  isLayerLocked(l: Layer): boolean {
+    return l.locked || this.groupChain(l.groupId).some((g) => g.locked);
+  }
+
+  /** Layers inside a group, including those in groups nested in it (bottom → top). */
+  groupLayers(groupId: string): Layer[] {
+    return this.layers.filter((l) => this.groupChain(l.groupId).some((g) => g.id === groupId));
+  }
+
+  /**
+   * The stack as a tree of groups and layers, bottom → top. A group sits where its lowest layer is;
+   * the commands keep each group's layers next to each other, so this matches the flat order.
+   */
+  layerTree(): LayerNode[] {
+    const root: LayerNode[] = [];
+    const nodes = new Map<string, { type: 'group'; group: LayerGroup; children: LayerNode[] }>();
+    for (const layer of this.layers) {
+      const chain = this.groupChain(layer.groupId).reverse(); // outermost first
+      let container = root;
+      for (const g of chain) {
+        let node = nodes.get(g.id);
+        if (!node) { node = { type: 'group', group: g, children: [] }; nodes.set(g.id, node); container.push(node); }
+        container = node.children;
+      }
+      container.push({ type: 'layer', layer });
+    }
+    return root;
+  }
   /** Mark the document as changed and notify subscribers. */
   touch(reason: string, pixelsChanged = false): void {
     if (pixelsChanged) this.compositeCache = null;
@@ -152,16 +239,48 @@ export class PSDocument {
     return this.layers.map(({ pixels: _p, ...rest }) => rest);
   }
 
-  /** CPU reference compositor: Normal blend with per-layer opacity over transparency. */
+  /**
+   * CPU reference compositor: Normal blend with per-layer opacity over transparency.
+   * A group at full opacity blends its layers straight through; a group below 100 % is
+   * composited on its own first and then blended at the group's opacity, as in Photoshop.
+   */
   composite(): Uint8ClampedArray {
     if (this.compositeCache) return this.compositeCache;
     const out = new Uint8ClampedArray(this.width * this.height * 4);
-    for (const layer of this.layers) {
-      if (!layer.visible || layer.opacity <= 0) continue;
-      compositeLayer(out, this.width, this.height, layer);
-    }
+    const run = (nodes: LayerNode[], dst: Uint8ClampedArray) => {
+      for (const n of nodes) {
+        if (n.type === 'layer') {
+          if (n.layer.visible && n.layer.opacity > 0) compositeLayer(dst, this.width, this.height, n.layer);
+        } else if (n.group.visible && n.group.opacity > 0) {
+          if (n.group.opacity >= 1) { run(n.children, dst); continue; }
+          const tmp = new Uint8ClampedArray(dst.length);
+          run(n.children, tmp);
+          compositeNormal(dst, tmp, n.group.opacity);
+        }
+      }
+    };
+    run(this.layerTree(), out);
     this.compositeCache = out;
     return out;
+  }
+
+  /** Composite one document pixel through the layer tree into `dst` (4 bytes). */
+  private samplePixel(tree: LayerNode[], xi: number, yi: number, dst: Uint8ClampedArray): void {
+    for (const n of tree) {
+      if (n.type === 'layer') {
+        const l = n.layer;
+        if (!l.visible || l.opacity <= 0) continue;
+        const lx = xi - l.x, ly = yi - l.y;
+        if (lx < 0 || ly < 0 || lx >= l.width || ly >= l.height) continue;
+        const i = (ly * l.width + lx) * 4;
+        compositeNormal(dst, l.pixels.subarray(i, i + 4), l.opacity);
+      } else if (n.group.visible && n.group.opacity > 0) {
+        if (n.group.opacity >= 1) { this.samplePixel(n.children, xi, yi, dst); continue; }
+        const tmp = new Uint8ClampedArray(4);
+        this.samplePixel(n.children, xi, yi, tmp);
+        compositeNormal(dst, tmp, n.group.opacity);
+      }
+    }
   }
 
   /** Composite a single pixel across visible layers (cheap; no full-frame work). */
@@ -173,13 +292,7 @@ export class PSDocument {
       return [c[i]!, c[i + 1]!, c[i + 2]!, c[i + 3]!];
     }
     const px = new Uint8ClampedArray(4);
-    for (const layer of this.layers) {
-      if (!layer.visible || layer.opacity <= 0) continue;
-      const lx = xi - layer.x, ly = yi - layer.y;
-      if (lx < 0 || ly < 0 || lx >= layer.width || ly >= layer.height) continue;
-      const i = (ly * layer.width + lx) * 4;
-      compositeNormal(px, layer.pixels.subarray(i, i + 4), layer.opacity);
-    }
+    this.samplePixel(this.layerTree(), xi, yi, px);
     return [px[0]!, px[1]!, px[2]!, px[3]!];
   }
 
@@ -188,19 +301,13 @@ export class PSDocument {
     const s = Math.min(maxW / this.width, maxH / this.height, 1);
     const w = Math.max(1, Math.round(this.width * s)), h = Math.max(1, Math.round(this.height * s));
     const out = new Uint8ClampedArray(w * h * 4);
-    const visible = this.layers.filter((l) => l.visible && l.opacity > 0);
+    const tree = this.layerTree();
     for (let y = 0; y < h; y++) {
       const sy = Math.min(this.height - 1, Math.floor((y + 0.5) / s));
       for (let x = 0; x < w; x++) {
         const sx = Math.min(this.width - 1, Math.floor((x + 0.5) / s));
         const di = (y * w + x) * 4;
-        const dst = out.subarray(di, di + 4);
-        for (const l of visible) {
-          const lx = sx - l.x, ly = sy - l.y;
-          if (lx < 0 || ly < 0 || lx >= l.width || ly >= l.height) continue;
-          const si = (ly * l.width + lx) * 4;
-          compositeNormal(dst, l.pixels.subarray(si, si + 4), l.opacity);
-        }
+        this.samplePixel(tree, sx, sy, out.subarray(di, di + 4));
       }
     }
     return { width: w, height: h, data: out };
@@ -208,7 +315,8 @@ export class PSDocument {
 
   /** Changes whenever anything affecting the composite changes. */
   compositeKey(): string {
-    return this.layers.map((l) => `${l.id}:${l.revision}:${l.visible ? 1 : 0}:${l.opacity}:${l.x},${l.y}`).join('|');
+    return this.layers.map((l) => `${l.id}:${l.revision}:${l.visible ? 1 : 0}:${l.opacity}:${l.x},${l.y}:${l.groupId ?? ''}`).join('|')
+      + '#' + this.groups.map((g) => `${g.id}:${g.visible ? 1 : 0}:${g.opacity}:${g.parentId ?? ''}`).join('|');
   }
 
   /** Approximate memory held by layer buffers (bytes). */

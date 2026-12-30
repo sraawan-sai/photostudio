@@ -140,6 +140,14 @@ input[type='checkbox'] { accent-color: var(--accent); margin: 0 4px 0 0; }
 .layer-row.active { background: var(--bg-active); }
 .layer-row.drop-above { box-shadow: inset 0 2px 0 var(--accent); }
 .layer-row.drop-below { box-shadow: inset 0 -2px 0 var(--accent); }
+.layer-row.selected { background: color-mix(in srgb, var(--bg-active) 60%, transparent); }
+.layer-row.drop-inside { box-shadow: inset 0 0 0 2px var(--accent); }
+.layer-row.group-row { height: 30px; }
+.layer-row .twisty { width: 14px; flex-shrink: 0; display: grid; place-items: center; color: var(--fg-dim); cursor: pointer; }
+.layer-row .indent { flex-shrink: 0; }
+.layer-row .folder { color: var(--fg-dim); flex-shrink: 0; }
+.layer-row .linked { color: var(--accent); flex-shrink: 0; }
+.layer-row.dimmed > :not(.eye) { opacity: 0.55; }
 .layer-row .eye { width: 22px; }
 .layer-row canvas { border: 1px solid var(--border); background: repeating-conic-gradient(#ccc 0% 25%, #fff 0% 50%) 50% / 8px 8px; flex-shrink: 0; }
 .layer-row .lname { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

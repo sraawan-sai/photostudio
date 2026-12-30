@@ -13,7 +13,14 @@ export function addLayer(doc: PSDocument, name?: string): Layer {
   const layer = doc.createRasterLayer(n);
   const prevActive = doc.activeLayerId;
   const activeIdx = doc.layers.findIndex((l) => l.id === prevActive);
-  const insertAt = activeIdx >= 0 ? activeIdx + 1 : doc.layers.length;
+  let insertAt = activeIdx >= 0 ? activeIdx + 1 : doc.layers.length;
+  // a new layer joins the group it is created in (a picked group: at its top)
+  const group = doc.getGroup(doc.activeGroupId) ?? doc.getGroup(doc.layers[activeIdx]?.groupId);
+  if (group) {
+    layer.groupId = group.id;
+    const members = doc.groupLayers(group.id);
+    if (doc.activeGroupId === group.id && members.length) insertAt = doc.layers.indexOf(members[members.length - 1]!) + 1;
+  }
   doc.history.push({
     label: 'New Layer',
     bytes: layer.pixels.byteLength,
@@ -34,7 +41,8 @@ export function addLayer(doc: PSDocument, name?: string): Layer {
 export function duplicateLayer(doc: PSDocument, id: string): Layer | null {
   const src = doc.getLayer(id);
   if (!src) return null;
-  const copy: Layer = { ...src, id: uid('layer'), name: `${src.name} copy`, locked: false, pixels: src.pixels.slice(), revision: 0 };
+  const { linkId: _link, ...rest } = src;
+  const copy: Layer = { ...rest, id: uid('layer'), name: `${src.name} copy`, locked: false, pixels: src.pixels.slice(), revision: 0 };
   const idx = doc.layers.indexOf(src);
   const prevActive = doc.activeLayerId;
   doc.history.push({
@@ -96,6 +104,8 @@ export function moveLayer(doc: PSDocument, id: string, toIndex: number): void {
 export function setActiveLayer(doc: PSDocument, id: string): void {
   if (!doc.getLayer(id)) return;
   doc.activeLayerId = id;
+  doc.selectedLayerIds = [id];
+  doc.activeGroupId = null;
   doc.touch('view');
 }
 

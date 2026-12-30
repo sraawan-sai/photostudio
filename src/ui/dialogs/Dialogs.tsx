@@ -232,7 +232,7 @@ function StatusDialog({ onClose }: { onClose: () => void }) {
         <thead><tr><th>Phase</th><th>Scope</th><th>Status</th></tr></thead>
         <tbody>
           {ROADMAP.map((p) => (
-            <tr key={p.phase}><td>{p.phase}</td><td>{p.title}</td><td><span className={`pill ${p.status === 'done' ? 'ok' : 'todo'}`}>{p.status === 'done' ? 'Done' : 'Planned'}</span></td></tr>
+            <tr key={p.phase}><td>{p.phase}</td><td>{p.title}</td><td><span className={`pill ${p.status === 'done' ? 'ok' : 'todo'}`}>{p.status === 'done' ? 'Done' : p.status === 'in-progress' ? 'In progress' : 'Planned'}</span></td></tr>
           ))}
         </tbody>
       </table>
