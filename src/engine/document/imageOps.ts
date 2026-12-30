@@ -14,6 +14,7 @@ import type { LayerPixels } from './commands';
 import { setLayerPixels } from './commands';
 import { uid } from '../util/id';
 import * as sel from './selection';
+import { renderTransform } from '../transform/transform';
 import type { Selection } from './selection';
 
 export interface RGBA { r: number; g: number; b: number; a: number }
@@ -223,6 +224,84 @@ export function crop(doc: PSDocument, rect: Rect, label = 'Crop'): void {
       .map((g) => ({ ...g, position: g.position - (g.orientation === 'v' ? r.x : r.y) }))
       .filter((g) => g.position >= 0 && g.position <= (g.orientation === 'v' ? r.width : r.height));
     doc.width = r.width; doc.height = r.height;
+    doc.selection = null;
+  });
+}
+
+/**
+ * Crop tool box: centre, size and angle in document pixels / degrees (clockwise). The box may
+ * reach past the canvas (the canvas grows) and may be rotated (the image is straightened).
+ */
+export interface CropBox { cx: number; cy: number; width: number; height: number; angle: number }
+
+/** The box covering the whole canvas. */
+export function fullCropBox(doc: { width: number; height: number }): CropBox {
+  return { cx: doc.width / 2, cy: doc.height / 2, width: doc.width, height: doc.height, angle: 0 };
+}
+
+/** Corners of a crop box (top-left, top-right, bottom-right, bottom-left) in document pixels. */
+export function cropCorners(b: CropBox): { x: number; y: number }[] {
+  const r = (b.angle * Math.PI) / 180, c = Math.cos(r), s = Math.sin(r), hw = b.width / 2, hh = b.height / 2;
+  return [[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]].map(([x, y]) => ({ x: b.cx + x! * c - y! * s, y: b.cy + x! * s + y! * c }));
+}
+
+/**
+ * Straighten: the largest box with the canvas's aspect ratio, centred, turned by `angle`, that
+ * still lies completely inside the image (so a straightened photo has no empty corners).
+ */
+export function straightenBox(W: number, H: number, angle: number): CropBox {
+  const r = (angle * Math.PI) / 180, c = Math.abs(Math.cos(r)), s = Math.abs(Math.sin(r));
+  const k = Math.min(W / (W * c + H * s), H / (W * s + H * c), 1);
+  return { cx: W / 2, cy: H / 2, width: Math.max(1, Math.floor(W * k)), height: Math.max(1, Math.floor(H * k)), angle };
+}
+
+/**
+ * Crop tool: the canvas becomes the (possibly rotated) box. Layers are resampled through the
+ * rotation (bilinear, premultiplied, as Free Transform does; an unrotated whole-pixel crop is an
+ * exact copy). Pixels outside the new canvas are deleted. The Background layer is filled with
+ * `background` where the box reaches past the old image, as in Photoshop.
+ */
+export function cropBox(doc: PSDocument, box: CropBox, background: RGBA, label = 'Crop'): void {
+  const W = Math.round(box.width), H = Math.round(box.height);
+  if (W < 1 || H < 1) throw new Error('The crop area is empty');
+  if (W > 30000 || H > 30000) throw new Error(`The crop would be ${W} × ${H} px; the limit is 30000 px per side`);
+  const angle = ((box.angle % 360) + 360) % 360;
+  if (angle === 0) {
+    // unrotated: whole-pixel origin, so this is an exact copy (and it may extend the canvas)
+    const x0 = Math.round(box.cx - box.width / 2), y0 = Math.round(box.cy - box.height / 2);
+    if (x0 === 0 && y0 === 0 && W === doc.width && H === doc.height) return;
+  }
+  // document → new canvas: p' = R(−angle)(p − C) + (W/2, H/2)
+  const r = (-box.angle * Math.PI) / 180, cos = Math.cos(r), sin = Math.sin(r);
+  const rot = angle === 0 ? 0 : -box.angle;
+  // for an unrotated crop keep the origin on whole pixels
+  const C = angle === 0 ? { x: Math.round(box.cx - box.width / 2) + W / 2, y: Math.round(box.cy - box.height / 2) + H / 2 } : { x: box.cx, y: box.cy };
+  const map = (p: { x: number; y: number }) => {
+    const dx = p.x - C.x, dy = p.y - C.y;
+    return { x: dx * cos - dy * sin + W / 2, y: dx * sin + dy * cos + H / 2 };
+  };
+  const canvas: Rect = { x: 0, y: 0, width: W, height: H };
+  docChange(doc, label, () => {
+    for (const l of doc.layers) {
+      const fillBg = extendsWithCanvas(doc, l);
+      const src: Rect = { x: l.x, y: l.y, width: l.width, height: l.height };
+      const c = map({ x: l.x + l.width / 2, y: l.y + l.height / 2 });
+      const t = { source: src, cx: c.x, cy: c.y, sx: 1, sy: 1, rotation: rot };
+      const out = renderTransform(l, t);
+      l.pixels = out.pixels; l.x = out.x; l.y = out.y; l.width = out.width; l.height = out.height;
+      cropLayer(l, canvas);
+      if (fillBg) {
+        const px = new Uint8ClampedArray(W * H * 4);
+        fillRGBA(px, background.r, background.g, background.b, 255);
+        blit(px, W, H, l.pixels, l.width, l.height, l.x, l.y, false);
+        l.pixels = px; l.x = 0; l.y = 0; l.width = W; l.height = H;
+      }
+    }
+    // guides survive an unrotated crop (shifted); a rotated one would turn them, so they are dropped
+    doc.guides = angle !== 0 ? [] : doc.guides
+      .map((g) => ({ ...g, position: g.orientation === 'v' ? map({ x: g.position, y: 0 }).x : map({ x: 0, y: g.position }).y }))
+      .filter((g) => g.position >= 0 && g.position <= (g.orientation === 'v' ? W : H));
+    doc.width = W; doc.height = H;
     doc.selection = null;
   });
 }

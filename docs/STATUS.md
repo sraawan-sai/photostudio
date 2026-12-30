@@ -20,11 +20,26 @@
 - **Keyboard shortcuts.** Editor with search, key capture, conflict highlighting, per-command reset and reset all. Saved between sessions.
 - **Preferences.** Theme, UI scale, units, grid size/subdivisions/colour, guide colour, history states.
 
-## Move and Free Transform (Phase 3, first slice)
+## Move and Free Transform (Phase 3)
 - **Move tool (V).** Drag the active layer by whole pixels; Shift keeps it on one axis. Its edges and centre snap to guides, the canvas edges and centre, and the grid. Arrows nudge 1 px, Shift+Arrows 10 px. **Auto-Select Layer** (or Ctrl-click) picks the topmost layer with pixels under the pointer. Locked and hidden layers are refused with a message. Each drag or nudge is one undo step. Pixels moved past the canvas edge are kept.
 - **Free Transform (Ctrl+T, Edit › Free Transform).** Box with 8 handles on the layer's content. Corners scale in proportion (Shift: free, Alt: from the centre), edges scale one axis, dragging past the opposite side flips, inside moves, outside rotates (Shift: 15° steps). The options bar shows X/Y, W/H %, the result size in px and the angle, all editable, plus Flip H/V and Reset. Enter or ✓ applies, Esc, Ctrl+Z or ✕ cancels. Applying resamples once (bilinear, premultiplied, so no dark fringes); a whole-pixel move is copied exactly.
 - Layers have their own bounds (no longer full-document buffers), so placed images, PSD layers and transformed layers take only the memory their size needs.
 
+## Lasso, Crop, Color Sampler and Ruler (Phase 3, complete)
+- **Lasso (L).** Drag around an area; release closes the outline. **Polygonal Lasso (Shift+L).** Click corners; click the first corner, double-click or press Enter to close; Shift keeps 45° steps; Backspace removes the last corner; Esc cancels. Both use New/Add/Subtract/Intersect (or Shift/Alt at the start), Feather and Anti-alias from the options bar. Outlines are filled with non-zero winding and exact row coverage on 4 sub-rows (`polygonMask`), fast enough for a 4000-point lasso on an A4 300 ppi page.
+- **Crop (C).** A box covers the canvas; drag to draw a new one. Handles resize (Alt: about the centre, Shift: keep shape), inside moves, outside rotates (Shift: 15° steps), Shift-drag outside draws a new box. Ratio presets (Original, 1:1, 4:5, 5:7, 2:3, 3:4, 16:9, A4 portrait/landscape) with a portrait/landscape swap, exact W/H in px and Angle. **Straighten**: draw a line along a horizon or edge; the box turns with it and shrinks to the largest box of the canvas's shape that has no empty corners. Enter, ✓ or a double-click crops; Esc or Reset goes back to the whole canvas. A box past the canvas grows it, with the Background layer filled with the background colour. An unrotated crop copies pixels exactly; a rotated one resamples like Free Transform. One undo step.
+- **Color Sampler (Shift+I).** Up to 10 numbered points; drag to move, Alt-click to remove, Clear All. Readouts (#1–#10, using the Eyedropper's sample size) are in the Info panel and follow edits.
+- **Ruler (Shift+I).** Drag to measure (Shift: 45°), drag an end to adjust, click to clear. The options bar and Info panel show X, Y, W, H, angle and length. **Straighten Layer** turns the image so the line is level (or upright) and crops off the empty corners.
+- Arrow keys nudge the selection outline with the Lasso tools and the Magic Wand too.
+
+## Small screens
+- The window starts maximised on screens smaller than 1600 × 1000.
+- The toolbar switches to two columns when one column does not fit the height.
+- Every docked panel can shrink and scroll; Layers keeps at least room for a few layers.
+- The options bar shortens its hint text first and then scrolls sideways (the mouse wheel scrolls it).
+- Menus scroll when they are taller than the screen.
+- A document that was fully on screen is fitted again when the window gets smaller; the A4 Print Layout page keeps fitting until you zoom or pan, and its settings columns get slimmer below 1200 px width.
+- Checked at 1024 × 600, 1093 × 614 (1366 × 768 at 125 %), 1280 × 720 and 1366 × 768 (`tests/e2e/phase3.spec.ts`).
 ## Selections, clipboard and Image/Layer commands (Phases 2–4, first slice)
 - **Marquee tools (M).** Rectangular, Elliptical (anti-aliased), Single Row and Single Column. New/Add/Subtract/Intersect from the options bar, or Shift (add), Alt (subtract), Shift+Alt (intersect) at the start of the drag; Shift pressed later draws a square/circle, Alt draws from the centre. Styles: Normal, Fixed Ratio and Fixed Size (W × H px). Feather. Click to deselect; drag inside the selection (or use the arrows) to move only the outline. Marching ants.
 - **Select menu.** All (Ctrl+A), Deselect (Ctrl+D), Reselect (Shift+Ctrl+D), Inverse (Shift+Ctrl+I), Modify › Border / Expand / Contract / Feather (Shift+F6). Every selection change is a history step.

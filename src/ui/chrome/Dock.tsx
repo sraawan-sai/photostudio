@@ -23,8 +23,10 @@ function GroupView({ group, side }: { group: PanelGroup; side: DockSide }) {
         if (p) { e.preventDefault(); e.stopPropagation(); ws.movePanel(p, { groupId: group.id }); }
       }}
       style={{
-        flex: group.collapsed ? '0 0 auto' : group.active === 'layers' ? '1 0 240px' : FIXED.has(group.active) ? '0 0 auto' : '0 1 auto',
-        minHeight: group.collapsed || FIXED.has(group.active) ? undefined : 110,
+        // Every panel can shrink (and scroll inside) so all of them stay on screen on short laptop displays;
+        // Layers takes the spare height, Color/Navigator give theirs up last.
+        flex: group.collapsed ? '0 0 auto' : group.active === 'layers' ? '1 1 240px' : FIXED.has(group.active) ? '0 0.4 auto' : '0 1 auto',
+        minHeight: group.collapsed ? undefined : group.active === 'layers' ? 210 : FIXED.has(group.active) ? 120 : 80,
       }}
     >
       <div className="ptabs" onDoubleClick={() => ws.toggleCollapse(group.id)}>

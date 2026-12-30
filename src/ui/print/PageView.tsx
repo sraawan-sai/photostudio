@@ -42,7 +42,7 @@ export const PageView = forwardRef<PageViewHandle, { onPickFile(i: number): void
   const canvas = useRef<HTMLCanvasElement>(null);
   const hr = useRef<HTMLCanvasElement>(null);
   const vr = useRef<HTMLCanvasElement>(null);
-  const view = useRef({ z: 2, ox: 40, oy: 40, w: 0, h: 0, fitted: false });
+  const view = useRef({ z: 2, ox: 40, oy: 40, w: 0, h: 0, fitted: false, /** keep fitting when the window is resized, until the user zooms or pans */ auto: true });
   const cursor = useRef<{ x: number; y: number } | null>(null);
   const drag = useRef<null | { kind: 'pan-image'; i: number; lastX: number; lastY: number; moved: boolean } | { kind: 'pan-view'; lastX: number; lastY: number } | { kind: 'divider' } | { kind: 'click-empty'; i: number }>(null);
   const dropTarget = useRef<number | null>(null);
@@ -56,7 +56,7 @@ export const PageView = forwardRef<PageViewHandle, { onPickFile(i: number): void
     if (!v.w) return;
     v.z = Math.min((v.w - 60) / pg.w, (v.h - 60) / pg.h);
     v.ox = (v.w - pg.w * v.z) / 2; v.oy = (v.h - pg.h * v.z) / 2;
-    v.fitted = true;
+    v.fitted = true; v.auto = true;
   }, []);
 
   const toMm = (sx: number, sy: number) => ({ x: (sx - view.current.ox) / view.current.z, y: (sy - view.current.oy) / view.current.z });
@@ -184,11 +184,11 @@ export const PageView = forwardRef<PageViewHandle, { onPickFile(i: number): void
     fit: () => { fit(); draw(); usePrint.setState((s) => ({ tick: s.tick + 1 })); },
     actualSize: () => {
       const v = view.current, pg = pageSizeMm(usePrint.getState().layout);
-      v.z = 96 / 25.4; v.ox = (v.w - pg.w * v.z) / 2; v.oy = 30; draw(); usePrint.setState((s) => ({ tick: s.tick + 1 }));
+      v.auto = false; v.z = 96 / 25.4; v.ox = (v.w - pg.w * v.z) / 2; v.oy = 30; draw(); usePrint.setState((s) => ({ tick: s.tick + 1 }));
     },
     zoomBy: (f: number) => {
       const v = view.current, cx = v.w / 2, cy = v.h / 2, m = toMm(cx, cy);
-      v.z = Math.min(40, Math.max(0.3, v.z * f)); v.ox = cx - m.x * v.z; v.oy = cy - m.y * v.z; draw(); usePrint.setState((s) => ({ tick: s.tick + 1 }));
+      v.auto = false; v.z = Math.min(40, Math.max(0.3, v.z * f)); v.ox = cx - m.x * v.z; v.oy = cy - m.y * v.z; draw(); usePrint.setState((s) => ({ tick: s.tick + 1 }));
     },
     zoom: () => view.current.z,
   }));
@@ -206,7 +206,7 @@ export const PageView = forwardRef<PageViewHandle, { onPickFile(i: number): void
       v.w = Math.floor(r.width); v.h = Math.floor(r.height);
       c.width = Math.round(v.w * dpr); c.height = Math.round(v.h * dpr);
       c.style.width = `${v.w}px`; c.style.height = `${v.h}px`;
-      if (!v.fitted) fit();
+      if (!v.fitted || v.auto) fit();
       draw();
     });
     ro.observe(el);
@@ -223,7 +223,7 @@ export const PageView = forwardRef<PageViewHandle, { onPickFile(i: number): void
         return;
       }
       if (e.ctrlKey || e.metaKey) {
-        v.z = Math.min(40, Math.max(0.3, v.z * Math.exp(-e.deltaY * (Math.abs(e.deltaY) < 50 ? 0.01 : 0.0025))));
+        v.auto = false; v.z = Math.min(40, Math.max(0.3, v.z * Math.exp(-e.deltaY * (Math.abs(e.deltaY) < 50 ? 0.01 : 0.0025))));
         v.ox = sx - m.x * v.z; v.oy = sy - m.y * v.z;
       } else { v.ox -= e.shiftKey ? e.deltaY : e.deltaX; v.oy -= e.shiftKey ? 0 : e.deltaY; }
       draw();
@@ -256,7 +256,7 @@ export const PageView = forwardRef<PageViewHandle, { onPickFile(i: number): void
       drawRulers(usePrint.getState().layout);
       return;
     }
-    if (d.kind === 'pan-view') { v.ox += p.x - d.lastX; v.oy += p.y - d.lastY; d.lastX = p.x; d.lastY = p.y; draw(); }
+    if (d.kind === 'pan-view') { v.auto = false; v.ox += p.x - d.lastX; v.oy += p.y - d.lastY; d.lastX = p.x; d.lastY = p.y; draw(); }
     else if (d.kind === 'pan-image') {
       const dx = (p.x - d.lastX) / v.z, dy = (p.y - d.lastY) / v.z;
       if (!d.moved && Math.hypot(p.x - d.lastX, p.y - d.lastY) < 2) return;

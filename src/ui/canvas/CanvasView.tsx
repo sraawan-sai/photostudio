@@ -18,12 +18,14 @@ import { useView } from '../../store/viewStore';
 import { useTools } from '../../store/toolStore';
 import { useInfo } from '../../store/infoStore';
 import { useWorkspace } from '../../store/workspaceStore';
+import { useCrop, endCrop, cropAspect, useSamplers, useRuler, canvasKeyHandlers, straightenAngle, measureLine, MAX_SAMPLERS } from '../../store/canvasToolStore';
+import type { CropBox } from '@engine/index';
 
 const initialised = new WeakSet<Viewport>();
 const RULER = 20;
 
 /** Space = temporary Hand, Ctrl/Cmd+Space = Zoom In, Alt+Space = Zoom Out (Photoshop convention). */
-const temp = { space: false, mod: false, alt: false };
+const temp = { space: false, mod: false, alt: false, shift: false };
 function isTyping(t: EventTarget | null) {
   const el = t as HTMLElement | null;
   return !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable);
@@ -54,7 +56,19 @@ type Drag =
   /** Brush, Pencil, Eraser, Clone Stamp */
   | { kind: 'paint'; tool: ToolId; stroke: import('@engine/index').paint.PaintStroke; smoother: import('@engine/index').paint.Smoother; pen: boolean }
   /** Gradient tool: dragging the gradient line */
-  | { kind: 'gradient'; start: Pt; cur: Pt };
+  | { kind: 'gradient'; start: Pt; cur: Pt }
+  /** Lasso: freehand outline, closed on release */
+  | { kind: 'lasso'; mode: SelectionMode; pts: Pt[]; last: Pt }
+  /** Crop tool: drawing a new box, dragging a handle, moving or rotating the box, or drawing a Straighten line */
+  | { kind: 'crop-new'; start: Pt; cur: Pt; screen0: Pt; moved: boolean }
+  | { kind: 'crop-handle'; index: number; start: CropBox }
+  | { kind: 'crop-move'; start: CropBox; from: Pt }
+  | { kind: 'crop-rotate'; start: CropBox; from: Pt }
+  | { kind: 'straighten'; start: Pt; cur: Pt }
+  /** Color Sampler: dragging sampler i */
+  | { kind: 'sampler'; index: number }
+  /** Ruler: dragging one end (the other stays at `fixed`) */
+  | { kind: 'ruler'; fixed: Pt; cur: Pt; moved: boolean };
 
 type Pt = { x: number; y: number };
 
@@ -97,6 +111,23 @@ const ROTATE_CURSOR = `url("data:image/svg+xml,${encodeURIComponent(
 /** Screen-pixel radius for grabbing a transform handle. */
 const HANDLE_HIT = 7;
 
+/** The crop box as a Free Transform state, so it shares the transform's handle, drag and rotate maths. */
+function cropToXf(b: CropBox): TransformState {
+  return { source: { x: b.cx - b.width / 2, y: b.cy - b.height / 2, width: b.width, height: b.height }, cx: b.cx, cy: b.cy, sx: 1, sy: 1, rotation: b.angle };
+}
+function xfToCrop(t: TransformState): CropBox {
+  return { cx: t.cx, cy: t.cy, width: Math.max(1, Math.abs(t.sx) * t.source.width), height: Math.max(1, Math.abs(t.sy) * t.source.height), angle: t.rotation };
+}
+
+/** Screen-pixel radius for grabbing a sampler or a ruler end. */
+const POINT_HIT = 8;
+
+/** Point at 45° steps from `from` (Shift with the Polygonal Lasso and the Ruler). */
+function snap45(from: Pt, to: Pt): Pt {
+  const a = Math.round(Math.atan2(to.y - from.y, to.x - from.x) / (Math.PI / 4)) * (Math.PI / 4), len = Math.hypot(to.x - from.x, to.y - from.y);
+  return { x: from.x + Math.cos(a) * len, y: from.y + Math.sin(a) * len };
+}
+
 /** Topmost visible layer with a non-transparent pixel at a document point. */
 function layerAt(doc: PSDocument, x: number, y: number): Layer | null {
   const xi = Math.floor(x), yi = Math.floor(y);
@@ -134,6 +165,9 @@ export function CanvasView({ doc, vp }: { doc: PSDocument; vp: Viewport }) {
   const cloneOffset = useRef<Pt | null>(null);
   /** end of the last stroke per layer, for Shift-click straight lines */
   const lastEnd = useRef<{ layerId: string; pt: Pt } | null>(null);
+  /** Polygonal Lasso in progress: clicked corners (the outline follows the pointer to the next one) */
+  const polyRef = useRef<{ mode: SelectionMode; pts: Pt[] } | null>(null);
+  const cropSession = useCrop((s) => (s.session?.docId === doc.id ? s.session : null));
 
   const prefs = useView();
   const active = useTools((s) => s.active);
@@ -163,6 +197,7 @@ export function CanvasView({ doc, vp }: { doc: PSDocument; vp: Viewport }) {
       }, dpr);
       if (xt) drawTransformBox(ctx, dpr, xt);
       drawSelection(ctx, dpr);
+      drawToolOverlays(ctx, dpr);
       if (drag.current?.kind === 'gradient') drawGradientLine(ctx, dpr, drag.current.start, drag.current.cur);
       // a new guide being dragged from a ruler is not in doc.guides yet
       const d = drag.current;
@@ -215,6 +250,135 @@ export function CanvasView({ doc, vp }: { doc: PSDocument; vp: Viewport }) {
     ctx.strokeStyle = '#000000'; ctx.setLineDash([4, 4]); ctx.lineDashOffset = -antsPhase.current; ctx.stroke(path);
     ctx.setLineDash([]); ctx.lineDashOffset = 0;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
+  };
+
+  /** Crop box (shade, thirds, handles), Straighten line, Color Samplers, Ruler line and lasso outlines. */
+  const drawToolOverlays = (ctx: CanvasRenderingContext2D, dpr: number) => {
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const d = drag.current;
+    const tool = useTools.getState().active; // draw() is memoised, so read the tool live
+    const S = (p: Pt) => vp.docToScreen(p);
+    const line = (a: Pt, b: Pt, dash = false) => {
+      const p = S(a), q = S(b);
+      ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(q.x, q.y);
+      ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(0,0,0,0.5)'; ctx.setLineDash([]); ctx.stroke();
+      ctx.lineWidth = 1; ctx.strokeStyle = '#fff'; if (dash) ctx.setLineDash([5, 4]); ctx.stroke(); ctx.setLineDash([]);
+    };
+    const label = (text: string, at: Pt) => {
+      ctx.font = '11px system-ui, sans-serif';
+      const w = ctx.measureText(text).width + 10;
+      const x = Math.min(Math.max(4, at.x), vp.viewWidth - w - 4), y = Math.min(Math.max(4, at.y), vp.viewHeight - 22);
+      ctx.fillStyle = 'rgba(20,20,20,0.85)'; ctx.fillRect(x, y, w, 18);
+      ctx.fillStyle = '#fff'; ctx.fillText(text, x + 5, y + 13);
+    };
+
+    // crop box
+    const cs = useCrop.getState();
+    const cropS = cs.session?.docId === doc.id ? cs.session : null;
+    if (cropS && tool === 'crop') {
+      let box = cropS.box;
+      if (d?.kind === 'crop-new' && d.moved) box = newCropBox(d);
+      const c = imageOps.cropCorners(box).map(S);
+      const shade = new Path2D();
+      shade.rect(0, 0, vp.viewWidth, vp.viewHeight);
+      shade.moveTo(c[0]!.x, c[0]!.y); for (let i = 3; i >= 1; i--) shade.lineTo(c[i]!.x, c[i]!.y); shade.closePath();
+      ctx.fillStyle = cropS.fresh && !(d?.kind === 'crop-new' && d.moved) ? 'rgba(0,0,0,0.18)' : 'rgba(0,0,0,0.55)';
+      ctx.fill(shade, 'evenodd');
+      const lerp = (a: Pt, b: Pt, t: number) => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
+      ctx.lineWidth = 1; ctx.strokeStyle = 'rgba(255,255,255,0.45)';
+      ctx.beginPath();
+      for (const t of [1 / 3, 2 / 3]) {
+        const a = lerp(c[0]!, c[1]!, t), b = lerp(c[3]!, c[2]!, t), e = lerp(c[0]!, c[3]!, t), f = lerp(c[1]!, c[2]!, t);
+        ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.moveTo(e.x, e.y); ctx.lineTo(f.x, f.y);
+      }
+      ctx.stroke();
+      ctx.beginPath(); c.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y))); ctx.closePath();
+      ctx.lineWidth = 1; ctx.strokeStyle = '#fff'; ctx.stroke();
+      for (const h of xform.handlePoints(cropToXf(box)).map(S)) {
+        ctx.fillStyle = '#fff'; ctx.fillRect(Math.round(h.x) - 4, Math.round(h.y) - 4, 8, 8);
+        ctx.strokeStyle = '#000'; ctx.strokeRect(Math.round(h.x) - 3.5, Math.round(h.y) - 3.5, 7, 7);
+      }
+      if (d && d.kind.startsWith('crop')) {
+        const top = c.reduce((a, b) => (b.y < a.y ? b : a));
+        label(`W: ${Math.round(box.width)} px  H: ${Math.round(box.height)} px${Math.abs(box.angle) > 0.05 ? `  ${(Math.round(box.angle * 10) / 10)}°` : ''}`, { x: top.x + 8, y: top.y - 26 });
+      }
+    }
+    if (d?.kind === 'straighten') {
+      line(d.start, d.cur);
+      label(`Straighten: ${Math.round(straightenAngle({ a: d.start, b: d.cur }) * 10) / 10}°`, { x: S(d.cur).x + 12, y: S(d.cur).y + 8 });
+    }
+
+    // colour samplers: crosshair + number
+    const samp = useSamplers.getState().byDoc[doc.id] ?? [];
+    samp.forEach((p, i) => {
+      const s = S(p);
+      ctx.beginPath(); ctx.arc(s.x, s.y, 5, 0, Math.PI * 2);
+      ctx.moveTo(s.x - 9, s.y); ctx.lineTo(s.x - 2, s.y); ctx.moveTo(s.x + 2, s.y); ctx.lineTo(s.x + 9, s.y);
+      ctx.moveTo(s.x, s.y - 9); ctx.lineTo(s.x, s.y - 2); ctx.moveTo(s.x, s.y + 2); ctx.lineTo(s.x, s.y + 9);
+      ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(0,0,0,0.6)'; ctx.stroke();
+      ctx.lineWidth = 1; ctx.strokeStyle = '#fff'; ctx.stroke();
+      ctx.font = 'bold 11px system-ui, sans-serif';
+      ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(0,0,0,0.75)'; ctx.strokeText(String(i + 1), s.x + 7, s.y + 16);
+      ctx.fillStyle = '#fff'; ctx.fillText(String(i + 1), s.x + 7, s.y + 16);
+    });
+
+    // ruler
+    const rl = d?.kind === 'ruler' ? { a: d.fixed, b: d.cur } : useRuler.getState().byDoc[doc.id];
+    if (rl && (tool === 'ruler' || d?.kind === 'ruler')) {
+      line(rl.a, rl.b);
+      for (const p of [rl.a, rl.b]) {
+        const s = S(p);
+        ctx.beginPath(); ctx.moveTo(s.x - 5, s.y); ctx.lineTo(s.x + 5, s.y); ctx.moveTo(s.x, s.y - 5); ctx.lineTo(s.x, s.y + 5);
+        ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(0,0,0,0.6)'; ctx.stroke(); ctx.lineWidth = 1; ctx.strokeStyle = '#fff'; ctx.stroke();
+      }
+      if (d?.kind === 'ruler') {
+        const m = measureLine(rl);
+        label(`${Math.round(m.length * 10) / 10} px   ${Math.round(m.angle * 10) / 10}°`, { x: S(rl.b).x + 12, y: S(rl.b).y + 8 });
+      }
+    }
+
+    // lasso outlines in progress (marching-ants style)
+    const pts = d?.kind === 'lasso' ? d.pts : polyRef.current?.pts;
+    if (pts && pts.length) {
+      const path = new Path2D();
+      pts.forEach((p, i) => { const s = S(p); if (i) path.lineTo(s.x, s.y); else path.moveTo(s.x, s.y); });
+      if (polyRef.current && d?.kind !== 'lasso' && hoverRef.current) {
+        const last = pts[pts.length - 1]!;
+        let h = vp.screenToDoc(hoverRef.current);
+        if (temp.shift) h = snap45(last, h);
+        const s = S(h);
+        path.lineTo(s.x, s.y);
+        // near the first point: show that a click closes the outline
+        const f = S(pts[0]!);
+        if (pts.length >= 3 && Math.hypot(hoverRef.current.x - f.x, hoverRef.current.y - f.y) <= HANDLE_HIT) {
+          ctx.beginPath(); ctx.arc(f.x, f.y, 5, 0, Math.PI * 2); ctx.lineWidth = 2; ctx.strokeStyle = '#fff'; ctx.stroke();
+        }
+      }
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = '#ffffff'; ctx.setLineDash([]); ctx.stroke(path);
+      ctx.strokeStyle = '#000000'; ctx.setLineDash([4, 4]); ctx.lineDashOffset = -antsPhase.current; ctx.stroke(path);
+      ctx.setLineDash([]); ctx.lineDashOffset = 0;
+    }
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+  };
+
+  /** Axis-aligned box from a Crop drag, held to the options bar's ratio (Shift: square when free). */
+  const newCropBox = (d: Extract<Drag, { kind: 'crop-new' }>): CropBox => {
+    const cs = useCrop.getState();
+    let aspect = cropAspect(cs.ratio, doc, cs.swapped);
+    if (!aspect && temp.shift) aspect = 1;
+    let w = Math.abs(d.cur.x - d.start.x), h = Math.abs(d.cur.y - d.start.y);
+    if (aspect > 0) { if (w / Math.max(h, 1e-9) > aspect) w = h * aspect; else h = w / aspect; }
+    const sx = d.cur.x < d.start.x ? -1 : 1, sy = d.cur.y < d.start.y ? -1 : 1;
+    return { cx: d.start.x + (sx * w) / 2, cy: d.start.y + (sy * h) / 2, width: Math.max(1, w), height: Math.max(1, h), angle: 0 };
+  };
+
+  /** What a pointer-down grabs on the crop box: a handle, the inside (move) or the outside (rotate). */
+  const cropHit = (b: CropBox, screen: Pt, docPt: Pt): 'handle' | 'move' | 'rotate' | number => {
+    const t = cropToXf(b);
+    const i = xform.handlePoints(t).map((p) => vp.docToScreen(p)).findIndex((h) => Math.hypot(h.x - screen.x, h.y - screen.y) <= HANDLE_HIT);
+    if (i >= 0) return i;
+    return xform.containsPoint(t, docPt) ? 'move' : 'rotate';
   };
 
   const drawGradientLine = (ctx: CanvasRenderingContext2D, dpr: number, a: Pt, b: Pt) => {
@@ -406,12 +570,51 @@ export function CanvasView({ doc, vp }: { doc: PSDocument; vp: Viewport }) {
   // marching ants
   useEffect(() => {
     const t = window.setInterval(() => {
-      if (!doc.selection && drag.current?.kind !== 'marquee') return;
+      if (!doc.selection && drag.current?.kind !== 'marquee' && drag.current?.kind !== 'lasso' && !polyRef.current) return;
       antsPhase.current = (antsPhase.current + 1) % 8;
       draw();
     }, 140);
     return () => window.clearInterval(t);
   }, [doc, draw]);
+
+  // Crop tool: a box over the whole canvas while the tool is active; it follows canvas size changes (undo, Image Size)
+  useEffect(() => {
+    if (tool === 'crop') { if (!useCrop.getState().session || useCrop.getState().session!.docId !== doc.id) useCrop.getState().begin(doc.id); }
+    else if (useCrop.getState().session?.docId === doc.id) endCrop();
+    if (tool !== 'lasso-poly' && polyRef.current) { polyRef.current = null; draw(); }
+    draw();
+  }, [tool, doc, draw]);
+  useEffect(() => doc.events.on('changed', () => {
+    const s = useCrop.getState().session;
+    if (s?.docId === doc.id && s.fresh && (s.box.width !== doc.width || s.box.height !== doc.height)) useCrop.getState().begin(doc.id);
+  }), [doc]);
+  useEffect(() => () => { if (useCrop.getState().session?.docId === doc.id) endCrop(); }, [doc]);
+
+  // Polygonal Lasso keys: Enter closes, Esc cancels, Backspace/Delete removes the last corner
+  useEffect(() => {
+    const h = (acc: string): boolean => {
+      const p = polyRef.current;
+      if (!p) return false;
+      if (acc === 'Enter') { closePoly(); return true; }
+      if (acc === 'Escape') { polyRef.current = null; useInfo.getState().set({ message: '' }); draw(); return true; }
+      if (acc === 'Backspace' || acc === 'Delete') { p.pts.pop(); if (!p.pts.length) polyRef.current = null; draw(); return true; }
+      return false;
+    };
+    canvasKeyHandlers.add(h);
+    return () => { canvasKeyHandlers.delete(h); };
+  }, [doc, draw]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /** Close the Polygonal Lasso outline into a selection. */
+  const closePoly = () => {
+    const p = polyRef.current;
+    polyRef.current = null;
+    useInfo.getState().set({ message: '' });
+    if (!p) return;
+    // a double-click adds the same corner twice; drop repeats
+    const pts = p.pts.filter((q, i) => i === 0 || Math.hypot(q.x - p.pts[i - 1]!.x, q.y - p.pts[i - 1]!.y) > 0.01);
+    if (pts.length >= 3) applyShape(selections.polygonMask(doc.width, doc.height, pts, useTools.getState().marquee.antiAlias), p.mode, 'Polygonal Lasso');
+    draw();
+  };
 
   // size tracking
   useEffect(() => {
@@ -421,8 +624,13 @@ export function CanvasView({ doc, vp }: { doc: PSDocument; vp: Viewport }) {
       const r = el.getBoundingClientRect();
       const dpr = window.devicePixelRatio || 1;
       const w = Math.max(1, Math.floor(r.width)), h = Math.max(1, Math.floor(r.height));
+      // a document that was fully on screen is fitted again when the window shrinks, so it never ends up cut off
+      const corners = [{ x: 0, y: 0 }, { x: doc.width, y: 0 }, { x: 0, y: doc.height }, { x: doc.width, y: doc.height }];
+      const onScreen = (vw: number, vh: number) => corners.every((p) => { const s = vp.docToScreen(p); return s.x >= -1 && s.y >= -1 && s.x <= vw + 1 && s.y <= vh + 1; });
+      const wasFitted = initialised.has(vp) && vp.viewWidth > 0 && onScreen(vp.viewWidth, vp.viewHeight);
       if (vp.viewWidth && initialised.has(vp)) vp.panBy((w - vp.viewWidth) / 2, (h - vp.viewHeight) / 2);
       vp.setViewSize(w, h);
+      if (wasFitted && !onScreen(w, h)) vp.fitOnScreen();
       c.width = Math.round(w * dpr); c.height = Math.round(h * dpr);
       c.style.width = `${w}px`; c.style.height = `${h}px`;
       if (!initialised.has(vp)) { vp.fitOnScreen(); if (vp.zoom > 1) vp.actualPixels(); initialised.add(vp); }
@@ -438,12 +646,14 @@ export function CanvasView({ doc, vp }: { doc: PSDocument; vp: Viewport }) {
     const update = () => setTempTool(temp.space ? (temp.mod ? 'zoom' : temp.alt ? 'zoom' : 'hand') : null);
     const down = (e: KeyboardEvent) => {
       if (isTyping(e.target)) return;
-      temp.mod = e.ctrlKey || e.metaKey; temp.alt = e.altKey;
+      temp.mod = e.ctrlKey || e.metaKey; temp.alt = e.altKey; temp.shift = e.shiftKey;
+      if (polyRef.current && e.key === 'Shift') draw();
       if (e.code === 'Space') { e.preventDefault(); if (!temp.space) { temp.space = true; update(); } }
       if (e.key === 'Escape' && useTools.getState().active === 'rotate-view') { vp.rotation = 0; draw(); }
     };
     const up = (e: KeyboardEvent) => {
-      temp.mod = e.ctrlKey || e.metaKey; temp.alt = e.altKey;
+      temp.mod = e.ctrlKey || e.metaKey; temp.alt = e.altKey; temp.shift = e.shiftKey;
+      if (polyRef.current && e.key === 'Shift') draw();
       if (e.code === 'Space') { temp.space = false; update(); }
     };
     const blur = () => { temp.space = false; update(); };
@@ -643,6 +853,57 @@ export function CanvasView({ doc, vp }: { doc: PSDocument; vp: Viewport }) {
         drag.current = { kind: 'move', layerId: layer.id, from: docPt, x0: layer.x, y0: layer.y, bounds: layerContentBounds(layer), dx: 0, dy: 0 };
         break;
       }
+      case 'lasso': case 'lasso-poly': {
+        const m = useTools.getState().marquee;
+        const poly = polyRef.current;
+        if (tool === 'lasso-poly' && poly) {
+          // click near the first corner closes the outline; otherwise add a corner (Shift: 45° steps)
+          const f = vp.docToScreen(poly.pts[0]!);
+          if (poly.pts.length >= 3 && Math.hypot(pt.x - f.x, pt.y - f.y) <= HANDLE_HIT) { closePoly(); break; }
+          poly.pts.push(e.shiftKey ? snap45(poly.pts[poly.pts.length - 1]!, docPt) : docPt);
+          useInfo.getState().set({ message: `Polygonal Lasso: ${poly.pts.length} corners · click the first corner, double-click or press Enter to close · Backspace removes a corner · Esc cancels` });
+          draw();
+          break;
+        }
+        const mode: SelectionMode = e.shiftKey && e.altKey ? 'intersect' : e.shiftKey ? 'add' : e.altKey ? 'subtract' : m.mode;
+        if (tool === 'lasso-poly') { polyRef.current = { mode, pts: [docPt] }; draw(); break; }
+        drag.current = { kind: 'lasso', mode, pts: [docPt], last: pt };
+        break;
+      }
+      case 'crop': {
+        const cs = useCrop.getState();
+        if (!cs.session || cs.session.docId !== doc.id) cs.begin(doc.id);
+        const s = useCrop.getState().session!;
+        if (cs.straighten) { drag.current = { kind: 'straighten', start: docPt, cur: docPt }; break; }
+        const hit = cropHit(s.box, pt, docPt);
+        if (typeof hit === 'number') drag.current = { kind: 'crop-handle', index: hit, start: s.box };
+        else if (s.fresh || (hit === 'rotate' && e.shiftKey)) drag.current = { kind: 'crop-new', start: docPt, cur: docPt, screen0: pt, moved: false };
+        else if (hit === 'move') drag.current = { kind: 'crop-move', start: s.box, from: docPt };
+        else drag.current = { kind: 'crop-rotate', start: s.box, from: docPt };
+        break;
+      }
+      case 'color-sampler': {
+        const list = useSamplers.getState().byDoc[doc.id] ?? [];
+        const i = list.findIndex((p) => { const s = vp.docToScreen(p); return Math.hypot(s.x - pt.x, s.y - pt.y) <= POINT_HIT; });
+        if (i >= 0) {
+          if (e.altKey) { useSamplers.getState().remove(doc.id, i); useInfo.getState().set({ message: `Sampler #${i + 1} removed` }); }
+          else drag.current = { kind: 'sampler', index: i };
+          break;
+        }
+        if (docPt.x < 0 || docPt.y < 0 || docPt.x >= doc.width || docPt.y >= doc.height) break;
+        const p = { x: Math.floor(docPt.x) + 0.5, y: Math.floor(docPt.y) + 0.5 };
+        if (!useSamplers.getState().add(doc.id, p)) { useInfo.getState().set({ message: `Up to ${MAX_SAMPLERS} colour samplers. Alt-click one to remove it, or Clear All.` }); break; }
+        drag.current = { kind: 'sampler', index: list.length };
+        break;
+      }
+      case 'ruler': {
+        const l = useRuler.getState().byDoc[doc.id];
+        const near = (p: Pt) => { const s = vp.docToScreen(p); return Math.hypot(s.x - pt.x, s.y - pt.y) <= POINT_HIT; };
+        if (l && near(l.b)) drag.current = { kind: 'ruler', fixed: l.a, cur: l.b, moved: true };
+        else if (l && near(l.a)) drag.current = { kind: 'ruler', fixed: l.b, cur: l.a, moved: true };
+        else drag.current = { kind: 'ruler', fixed: docPt, cur: docPt, moved: false };
+        break;
+      }
       default: {
         const def = getTool(tool);
         useInfo.getState().set({ message: `${def.name}: engine arrives in Phase ${def.phase}. Navigation, eyedropper and guides work now.` });
@@ -679,6 +940,63 @@ export function CanvasView({ doc, vp }: { doc: PSDocument; vp: Viewport }) {
       useInfo.getState().set({ message: `Gradient: ${Math.round(Math.hypot(c.x - d.start.x, c.y - d.start.y))} px, ${Math.round((Math.atan2(-(c.y - d.start.y), c.x - d.start.x) * 180) / Math.PI)}°` });
       draw();
       return;
+    }
+    if (d?.kind === 'lasso') {
+      if (Math.hypot(pt.x - d.last.x, pt.y - d.last.y) >= 1.5) { d.pts.push(vp.screenToDoc(pt)); d.last = pt; draw(); }
+      return;
+    }
+    if (!d && polyRef.current) { draw(); return; }
+    if (d?.kind === 'crop-new' || d?.kind === 'crop-handle' || d?.kind === 'crop-move' || d?.kind === 'crop-rotate' || d?.kind === 'straighten') {
+      const docPt = vp.screenToDoc(pt), cs = useCrop.getState();
+      if (d.kind === 'crop-new') {
+        d.cur = docPt;
+        if (Math.hypot(pt.x - d.screen0.x, pt.y - d.screen0.y) > 3) d.moved = true;
+      } else if (d.kind === 'straighten') d.cur = e.shiftKey ? snap45(d.start, docPt) : docPt;
+      else if (d.kind === 'crop-move') {
+        let dx = docPt.x - d.from.x, dy = docPt.y - d.from.y;
+        if (e.shiftKey) { if (Math.abs(dx) > Math.abs(dy)) dy = 0; else dx = 0; }
+        cs.update({ ...d.start, cx: d.start.cx + Math.round(dx), cy: d.start.cy + Math.round(dy) });
+      } else if (d.kind === 'crop-rotate') {
+        cs.update(xfToCrop(xform.dragRotate(cropToXf(d.start), d.from, docPt, e.shiftKey)));
+      } else {
+        // handles: corners keep the ratio when one is set (or with Shift); Alt resizes about the centre
+        const aspect = cropAspect(cs.ratio, doc, cs.swapped);
+        const h = xform.HANDLES[d.index]!;
+        let b = xfToCrop(xform.dragHandle(cropToXf(d.start), d.index, docPt, { proportional: aspect > 0 || e.shiftKey, fromCenter: e.altKey }));
+        if (aspect > 0 && (h.x === 0 || h.y === 0)) b = h.x === 0 ? { ...b, width: b.height * aspect } : { ...b, height: b.width / aspect };
+        cs.update({ ...b, width: Math.round(b.width), height: Math.round(b.height) });
+      }
+      draw();
+      return;
+    }
+    if (d?.kind === 'sampler') {
+      const p = vp.screenToDoc(pt);
+      useSamplers.getState().move(doc.id, d.index, { x: Math.min(doc.width - 0.5, Math.max(0.5, Math.floor(p.x) + 0.5)), y: Math.min(doc.height - 0.5, Math.max(0.5, Math.floor(p.y) + 0.5)) });
+      draw();
+      return;
+    }
+    if (d?.kind === 'ruler') {
+      const p = vp.screenToDoc(pt);
+      d.cur = e.shiftKey ? snap45(d.fixed, p) : p;
+      d.moved = true;
+      const m = measureLine({ a: d.fixed, b: d.cur });
+      useInfo.getState().set({ message: `Ruler: ${Math.round(m.length * 10) / 10} px, ${Math.round(m.angle * 10) / 10}°` });
+      draw();
+      return;
+    }
+    if (!d && tool === 'crop' && cropSession && !tempTool) {
+      const s = useCrop.getState().session;
+      let c = 'crosshair';
+      if (s && !useCrop.getState().straighten) {
+        const hit = cropHit(s.box, pt, vp.screenToDoc(pt));
+        if (typeof hit === 'number') {
+          const hp = vp.docToScreen(xform.handlePoints(cropToXf(s.box))[hit]!), o = vp.docToScreen({ x: s.box.cx, y: s.box.cy });
+          const a = ((Math.atan2(hp.y - o.y, hp.x - o.x) * 180) / Math.PI + 360) % 180;
+          c = a < 22.5 || a >= 157.5 ? 'ew-resize' : a < 67.5 ? 'nwse-resize' : a < 112.5 ? 'ns-resize' : 'nesw-resize';
+        } else if (s.fresh) c = 'crosshair';
+        else c = hit === 'move' ? 'move' : ROTATE_CURSOR;
+      }
+      if (c !== xfCursor) setXfCursor(c);
     }
     if (!d && xfSession && !tempTool) {
       const hit = transformHit(xfSession.state, pt, vp.screenToDoc(pt));
@@ -795,6 +1113,27 @@ export function CanvasView({ doc, vp }: { doc: PSDocument; vp: Viewport }) {
       }
       useInfo.getState().set({ message: '' });
     }
+    if (d.kind === 'lasso') {
+      const pts = d.pts;
+      if (pts.length >= 3) applyShape(selections.polygonMask(doc.width, doc.height, pts, useTools.getState().marquee.antiAlias), d.mode, 'Lasso');
+      else if (d.mode === 'new' && doc.selection) imageOps.setSelection(doc, null, 'Deselect'); // a click deselects
+    }
+    if (d.kind === 'crop-new') {
+      if (d.moved) useCrop.getState().update(newCropBox(d));
+    }
+    if (d.kind === 'straighten') {
+      const l = { a: d.start, b: d.cur };
+      if (measureLine(l).length >= 2) {
+        const angle = straightenAngle(l);
+        useCrop.getState().update(imageOps.straightenBox(doc.width, doc.height, angle));
+        useInfo.getState().set({ message: `Straightened by ${Math.round(angle * 10) / 10}°. Press Enter (or ✓) to crop.` });
+      }
+      useCrop.getState().set({ straighten: false });
+    }
+    if (d.kind === 'ruler') {
+      if (d.moved && measureLine({ a: d.fixed, b: d.cur }).length >= 1) useRuler.getState().set(doc.id, { a: d.fixed, b: d.cur });
+      else if (!d.moved) useRuler.getState().set(doc.id, null); // a click clears the line
+    }
     if (d.kind === 'sel-move' && doc.selection && (d.dx || d.dy)) {
       imageOps.setSelection(doc, selections.translate(doc.selection, d.dx, d.dy), 'Move Selection');
     }
@@ -845,6 +1184,8 @@ export function CanvasView({ doc, vp }: { doc: PSDocument; vp: Viewport }) {
 
   const cursor =
     xfSession && !tempTool ? (xfCursor ?? 'default')
+    : tool === 'crop' && cropSession && !tempTool ? (xfCursor ?? 'crosshair')
+    : tool === 'lasso' || tool === 'lasso-poly' || tool === 'color-sampler' || tool === 'ruler' || tool === 'crop' ? 'crosshair'
     : tool === 'hand' ? (drag.current?.kind === 'pan' ? 'grabbing' : 'grab')
     : tool === 'zoom' ? ((tempTool === 'zoom' && temp.alt) ? 'zoom-out' : 'zoom-in')
     : tool === 'eyedropper' ? 'crosshair'
@@ -874,6 +1215,10 @@ export function CanvasView({ doc, vp }: { doc: PSDocument; vp: Viewport }) {
         onPointerCancel={onPointerUp}
         onPointerLeave={() => { updateInfo(null); hoverRef.current = null; drawCursor(); }}
         onContextMenu={(e) => e.preventDefault()}
+        onDoubleClick={() => {
+          if (polyRef.current) closePoly();
+          else if (tool === 'crop' && cropSession && !cropSession.fresh) useCrop.getState().commit(); // double-click applies, as in Photoshop
+        }}
         data-testid="viewport"
       >
         <canvas ref={canvasRef} />

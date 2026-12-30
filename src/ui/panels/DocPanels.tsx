@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Play, Square, Circle, FolderPlus, Plus, Trash2, Camera } from 'lucide-react';
 import { getViewport, pxToUnit, formatUnit, rgbToHsv, type PSDocument } from '@engine/index';
 import { useActiveDocument } from '../../store/documentStore';
@@ -6,6 +6,7 @@ import { useView } from '../../store/viewStore';
 import { useInfo } from '../../store/infoStore';
 import { useTools } from '../../store/toolStore';
 import { BLEND_MODES } from '../presets';
+import { useSamplers, useRuler, measureLine } from '../../store/canvasToolStore';
 import { docCommands } from '@engine/index';
 
 function useThumbnail(doc: PSDocument | undefined, maxW: number, maxH: number) {
@@ -199,7 +200,53 @@ export function InfoPanel() {
           <div>W: {doc ? fmt(doc.width) : '—'}</div><div>H: {doc ? fmt(doc.height) : '—'}</div>
         </div>
       </div>
-      <div className="note">Foreground: rgb({fg.r}, {fg.g}, {fg.b}). Colour samplers (Phase 3) add more readouts here.</div>
+      <SamplerReadouts doc={doc} />
+      <div className="note">Foreground: rgb({fg.r}, {fg.g}, {fg.b}).{samplersHint(doc)}</div>
+    </div>
+  );
+}
+
+const NO_POINTS: { x: number; y: number }[] = [];
+function samplersHint(doc: PSDocument | undefined): string {
+  return doc && (useSamplers.getState().byDoc[doc.id] ?? []).length ? '' : ' Use the Color Sampler Tool (Shift+I) to keep up to 10 colour readouts here.';
+}
+
+/** Colour Sampler readouts (#1–#10) and the Ruler measurement; they follow edits to the image. */
+function SamplerReadouts({ doc }: { doc: PSDocument | undefined }) {
+  const list = useSamplers((s) => (doc ? s.byDoc[doc.id] ?? NO_POINTS : NO_POINTS));
+  const line = useRuler((s) => (doc ? s.byDoc[doc.id] ?? null : null));
+  const size = useTools((s) => s.eyedropperSample);
+  const [, rerender] = useState(0);
+  useEffect(() => doc?.events.on('changed', () => rerender((n) => n + 1)), [doc]);
+  if (!doc || (!list.length && !line)) return null;
+  const r = { point: 0, '3x3': 1, '5x5': 2 }[size];
+  const sample = (p: { x: number; y: number }) => {
+    let R = 0, G = 0, B = 0, n = 0;
+    for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) {
+      const px = doc.sampleComposite(p.x + dx, p.y + dy);
+      if (!px || px[3] === 0) continue;
+      R += px[0]; G += px[1]; B += px[2]; n++;
+    }
+    return n ? [Math.round(R / n), Math.round(G / n), Math.round(B / n)] as const : null;
+  };
+  const m = line ? measureLine(line) : null;
+  const f = (v: number) => (Math.round(v * 10) / 10).toString();
+  return (
+    <div style={{ marginTop: 8, borderTop: '1px solid var(--border-soft)', paddingTop: 6 }} data-testid="sampler-readouts">
+      {m && <div style={{ marginBottom: 6 }}><span className="plabel">Ruler</span> A: {f(m.angle)}° · L: {f(m.length)} px · W: {f(m.w)} · H: {f(-m.h)}</div>}
+      {list.length > 0 && (
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '4px 8px' }}>
+          {list.map((p, i) => {
+            const c = sample(p);
+            return (
+              <div key={i} data-testid={`sampler-${i + 1}`} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <span style={{ width: 12, height: 12, border: '1px solid var(--border)', background: c ? `rgb(${c[0]},${c[1]},${c[2]})` : 'transparent', flex: 'none' }} />
+                <span><b>#{i + 1}</b> {c ? `${c[0]}, ${c[1]}, ${c[2]}` : '—'}</span>
+              </div>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }

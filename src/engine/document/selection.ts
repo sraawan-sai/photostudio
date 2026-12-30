@@ -86,6 +86,74 @@ export function ellipseMask(w: number, h: number, r: Rect, antiAlias = true): Ui
   return m;
 }
 
+/**
+ * Closed polygon (Lasso, Polygonal Lasso), non-zero winding. Coverage is exact across each
+ * row and sampled on 4 sub-rows (anti-aliased), or taken at the pixel centre without anti-alias.
+ * Runs in O(rows × edges), so long freehand lassos on A4 300 ppi documents stay fast.
+ */
+export function polygonMask(w: number, h: number, pts: readonly { x: number; y: number }[], antiAlias = true): Uint8ClampedArray {
+  const m = new Uint8ClampedArray(w * h);
+  const n = pts.length;
+  if (n < 3) return m;
+  // edges as (x0, y0, x1, y1, dir) with y0 < y1; horizontal edges never cross a scanline
+  const ex0: number[] = [], ey0: number[] = [], ex1: number[] = [], ey1: number[] = [], dir: number[] = [];
+  let minY = Infinity, maxY = -Infinity;
+  for (let i = 0; i < n; i++) {
+    const a = pts[i]!, b = pts[(i + 1) % n]!;
+    if (a.y === b.y) continue;
+    const up = a.y < b.y;
+    ex0.push(up ? a.x : b.x); ey0.push(up ? a.y : b.y); ex1.push(up ? b.x : a.x); ey1.push(up ? b.y : a.y); dir.push(up ? 1 : -1);
+    minY = Math.min(minY, a.y, b.y); maxY = Math.max(maxY, a.y, b.y);
+  }
+  if (!ex0.length) return m;
+  // edges sorted by top so each scanline only visits the edges that can cross it
+  const order = ex0.map((_, i) => i).sort((p, q) => ey0[p]! - ey0[q]!);
+  const sub = antiAlias ? 4 : 1;
+  const row = new Float32Array(w + 1);
+  const xs: number[] = [], ws: number[] = [];
+  let active: number[] = [], next = 0;
+  const y0 = Math.max(0, Math.floor(minY)), y1 = Math.min(h, Math.ceil(maxY));
+  for (let y = y0; y < y1; y++) {
+    row.fill(0);
+    let any = false;
+    for (let s = 0; s < sub; s++) {
+      const sy = y + (antiAlias ? (s + 0.5) / sub : 0.5);
+      while (next < order.length && ey0[order[next]!]! <= sy) active.push(order[next++]!);
+      active = active.filter((e) => ey1[e]! > sy);
+      xs.length = 0; ws.length = 0;
+      for (const e of active) {
+        if (ey0[e]! > sy) continue;
+        const t = (sy - ey0[e]!) / (ey1[e]! - ey0[e]!);
+        xs.push(ex0[e]! + t * (ex1[e]! - ex0[e]!)); ws.push(dir[e]!);
+      }
+      if (xs.length < 2) continue;
+      const idx = xs.map((_, i) => i).sort((p, q) => xs[p]! - xs[q]!);
+      let wind = 0;
+      for (let k = 0; k < idx.length - 1; k++) {
+        wind += ws[idx[k]!]!;
+        if (wind === 0) continue;
+        const a = Math.max(0, xs[idx[k]!]!), b = Math.min(w, xs[idx[k + 1]!]!);
+        if (b <= a) continue;
+        any = true;
+        if (!antiAlias) {
+          // pixel centres inside [a, b)
+          for (let x = Math.max(0, Math.ceil(a - 0.5)); x < w && x + 0.5 < b; x++) row[x] = 1;
+          continue;
+        }
+        const ia = Math.floor(a), ib = Math.floor(b);
+        if (ia === ib) { row[ia]! += (b - a) / sub; continue; }
+        row[ia]! += (ia + 1 - a) / sub;
+        for (let x = ia + 1; x < ib; x++) row[x]! += 1 / sub;
+        if (ib < w) row[ib]! += (b - ib) / sub;
+      }
+    }
+    if (!any) continue;
+    const o = y * w;
+    for (let x = 0; x < w; x++) if (row[x]! > 0) m[o + x] = Math.round(Math.min(1, row[x]!) * 255);
+  }
+  return m;
+}
+
 /** Combine a new shape with the current selection (Shift = add, Alt = subtract, Shift+Alt = intersect). */
 export function combine(current: Selection | null, shape: Uint8ClampedArray, w: number, h: number, mode: SelectionMode): Selection | null {
   if (mode === 'new') return fromMask(shape, w, h);

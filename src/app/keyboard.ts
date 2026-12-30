@@ -2,6 +2,7 @@
 import { eventToAccelerator, TOOLS, docCommands, imageOps, selections } from '@engine/index';
 import { bgColor } from './editCommands';
 import { useTransform } from '../store/transformStore';
+import { useCrop, canvasKeyHandlers } from '../store/canvasToolStore';
 import { activeDocument } from '../store/documentStore';
 import { COMMANDS, effectiveKey, runCommand } from './commands';
 import { useTools } from '../store/toolStore';
@@ -22,6 +23,14 @@ export function installKeyboard(): () => void {
     if (isTyping(e.target) && !hasMod) return;
     if (isTyping(e.target) && /^Mod\+[ACVXZ]$|^Mod\+Shift\+Z$|Backspace$|Delete$/.test(acc)) return; // let inputs handle clipboard, undo and deleting text
 
+    // a canvas tool in the middle of something (Polygonal Lasso) takes Enter / Esc / Backspace first
+    if (!isTyping(e.target)) for (const h of canvasKeyHandlers) if (h(acc)) { e.preventDefault(); return; }
+    // Crop tool: Enter applies the crop, Esc resets the box
+    const crop = useCrop.getState();
+    if (crop.session && useTools.getState().active === 'crop' && !isTyping(e.target)) {
+      if (acc === 'Enter') { e.preventDefault(); if (!crop.session.fresh) crop.commit(); return; }
+      if (acc === 'Escape') { e.preventDefault(); crop.cancel(); return; }
+    }
     // Free Transform in progress: Enter applies, Esc/Ctrl+Z cancel, arrows nudge (Shift: 10 px)
     const xf = useTransform.getState();
     const arrow = /^(Shift\+)?(Up|Down|Left|Right)$/.exec(acc);
@@ -61,7 +70,7 @@ export function installKeyboard(): () => void {
         return;
       }
     }
-    if (arrow && !isTyping(e.target) && toolNow.startsWith('marquee')) {
+    if (arrow && !isTyping(e.target) && (toolNow.startsWith('marquee') || toolNow.startsWith('lasso') || toolNow === 'magic-wand')) {
       const doc = activeDocument();
       if (doc?.selection) {
         e.preventDefault();

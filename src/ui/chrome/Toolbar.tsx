@@ -25,13 +25,32 @@ export function Toolbar() {
     return () => window.removeEventListener('mousedown', close);
   }, [flyout]);
 
+  // Two columns when one column of tools does not fit the screen height (small laptops).
+  const barRef = useRef<HTMLDivElement>(null);
+  const [two, setTwo] = useState(false);
+  const oneColHeight = useRef(0);
+  useEffect(() => {
+    const el = barRef.current;
+    if (!el) return;
+    const check = () => {
+      if (!el.classList.contains('two')) {
+        oneColHeight.current = el.scrollHeight;
+        if (el.scrollHeight > el.clientHeight + 1) setTwo(true);
+      } else if (el.clientHeight >= oneColHeight.current) setTwo(false);
+    };
+    const ro = new ResizeObserver(check);
+    ro.observe(el);
+    check();
+    return () => ro.disconnect();
+  }, []);
+
   const openFlyout = (group: string, el: HTMLElement) => {
     const r = el.getBoundingClientRect();
-    setFlyout({ group, x: r.right + 2, y: r.top });
+    setFlyout({ group, x: r.right + 2, y: Math.max(4, Math.min(r.top, window.innerHeight - 8 - 26 * toolsInGroup(group).length)) });
   };
 
   return (
-    <div className="toolbar" aria-label="Tools">
+    <div className={`toolbar${two ? ' two' : ''}`} aria-label="Tools" ref={barRef} data-testid="toolbar">
       {TOOL_GROUP_ORDER.map((group, i) => {
         if (group === '|') return <div className="tsep" key={`sep${i}`} />;
         const tools = toolsInGroup(group);

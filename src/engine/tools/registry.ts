@@ -49,21 +49,21 @@ export const TOOLS: ToolDef[] = [
   t('marquee-row', 'Single Row Marquee Tool', 'marquee', undefined, 'marquee-row', 3, '1-pixel-tall row selection', true),
   t('marquee-col', 'Single Column Marquee Tool', 'marquee', undefined, 'marquee-col', 3, '1-pixel-wide column selection', true),
 
-  t('lasso', 'Lasso Tool', 'lasso', 'L', 'lasso', 3, 'Freehand selections'),
-  t('lasso-poly', 'Polygonal Lasso Tool', 'lasso', 'L', 'lasso-poly', 3, 'Straight-edged selections'),
+  t('lasso', 'Lasso Tool', 'lasso', 'L', 'lasso', 3, 'Freehand selections', true),
+  t('lasso-poly', 'Polygonal Lasso Tool', 'lasso', 'L', 'lasso-poly', 3, 'Straight-edged selections', true),
   t('lasso-magnetic', 'Magnetic Lasso Tool', 'lasso', 'L', 'lasso-magnetic', 8, 'Edge-snapping selections'),
 
   t('object-select', 'Object Selection Tool', 'select-ai', 'W', 'object-select', 12, 'Select an object inside a region'),
   t('quick-select', 'Quick Selection Tool', 'select-ai', 'W', 'quick-select', 8, 'Paint a selection that grows to edges'),
   t('magic-wand', 'Magic Wand Tool', 'select-ai', 'W', 'magic-wand', 3, 'Select similar colours', true),
 
-  t('crop', 'Crop Tool', 'crop', 'C', 'crop', 3, 'Crop and straighten'),
+  t('crop', 'Crop Tool', 'crop', 'C', 'crop', 3, 'Crop and straighten', true),
   t('crop-perspective', 'Perspective Crop Tool', 'crop', 'C', 'crop-perspective', 8, 'Crop while correcting perspective'),
   t('slice', 'Slice Tool', 'crop', 'C', 'slice', 11, 'Divide an image into slices for export'),
 
   t('eyedropper', 'Eyedropper Tool', 'eyedropper', 'I', 'eyedropper', 1, 'Sample the foreground colour (Alt: background)', true),
-  t('color-sampler', 'Color Sampler Tool', 'eyedropper', 'I', 'color-sampler', 3, 'Place up to 10 colour readouts'),
-  t('ruler', 'Ruler Tool', 'eyedropper', 'I', 'ruler', 3, 'Measure distances and angles'),
+  t('color-sampler', 'Color Sampler Tool', 'eyedropper', 'I', 'color-sampler', 3, 'Place up to 10 colour readouts', true),
+  t('ruler', 'Ruler Tool', 'eyedropper', 'I', 'ruler', 3, 'Measure distances and angles', true),
 
   t('spot-healing', 'Spot Healing Brush Tool', 'healing', 'J', 'spot-healing', 7, 'Remove blemishes automatically'),
   t('healing', 'Healing Brush Tool', 'healing', 'J', 'healing', 7, 'Paint with sampled texture, blended to surroundings'),

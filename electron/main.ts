@@ -106,7 +106,8 @@ function createWindow(): void {
 
   mainWindow = win;
   win.on('closed', () => { if (mainWindow === win) { mainWindow = null; rendererReady = false; } });
-  win.once('ready-to-show', () => win.show());
+  // On laptop screens smaller than the default window, start maximised so nothing is cut off.
+  win.once('ready-to-show', () => { if (work.width < 1600 || work.height < 1000) win.maximize(); win.show(); });
   setupAutoUpdater(win);
 
   // Never let the renderer open new windows or navigate away from the app.

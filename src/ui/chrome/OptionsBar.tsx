@@ -7,7 +7,10 @@ import { BLEND_MODES, FONT_FAMILIES, GRADIENT_PRESETS } from '../presets';
 import { runCommand } from '../../app/commands';
 import { AlignCenter, AlignLeft, AlignRight, AlignJustify, Check, X } from 'lucide-react';
 import { useTransform } from '../../store/transformStore';
-import { xform, type TransformState } from '@engine/index';
+import { xform, imageOps, getDocument, type TransformState } from '@engine/index';
+import { useCrop, CROP_RATIOS, cropAspect, useSamplers, useRuler, measureLine, straightenAngle, MAX_SAMPLERS } from '../../store/canvasToolStore';
+import { bgColor } from '../../app/editCommands';
+import { useInfo } from '../../store/infoStore';
 
 /** Free Transform in progress: exact values (editable) plus apply/cancel. */
 function TransformOptions({ t }: { t: TransformState }) {
@@ -33,6 +36,94 @@ function TransformOptions({ t }: { t: TransformState }) {
       <div style={{ marginLeft: 'auto' }} />
       <button className="icon-btn" onClick={() => xf.cancel()} title="Cancel transform (Esc)" data-testid="transform-cancel"><X size={16} /></button>
       <button className="icon-btn" onClick={() => xf.commit()} title="Commit transform (Enter)" data-testid="transform-commit"><Check size={16} /></button>
+    </>
+  );
+}
+
+/** Crop tool: ratio, exact size, angle, Straighten, and apply / cancel. */
+function CropOptions() {
+  const c = useCrop();
+  const s = c.session;
+  const doc = s ? getDocument(s.docId) : undefined;
+  if (!s || !doc) return <span className="muted">Open an image to crop it.</span>;
+  const b = s.box;
+  /** reshape the box to a ratio: the largest box of that ratio inside the current one, same centre */
+  const applyRatio = (ratio: string, swapped: boolean) => {
+    c.set({ ratio, swapped });
+    const a = cropAspect(ratio, doc, swapped);
+    if (!a) return;
+    let w = b.width, h = b.height;
+    if (w / h > a) w = h * a; else h = w / a;
+    c.update({ ...b, width: Math.max(1, Math.round(w)), height: Math.max(1, Math.round(h)) }, false);
+  };
+  const aspect = cropAspect(c.ratio, doc, c.swapped);
+  const setW = (v: number) => c.update({ ...b, width: v, height: aspect ? Math.max(1, Math.round(v / aspect)) : b.height });
+  const setH = (v: number) => c.update({ ...b, height: v, width: aspect ? Math.max(1, Math.round(v * aspect)) : b.width });
+  return (
+    <>
+      <select value={c.ratio} onChange={(e) => applyRatio(e.target.value, c.swapped)} title="Keep the crop box to this shape" data-testid="crop-ratio">
+        {CROP_RATIOS.map((r) => <option key={r.id} value={r.id}>{r.label}</option>)}
+      </select>
+      <Num label="W:" value={Math.round(b.width)} min={1} max={30000} suffix="px" onChange={setW} />
+      <button className="btn" title="Swap width and height (portrait / landscape)" onClick={() => { if (c.ratio === 'free') c.update({ ...b, width: b.height, height: b.width }); else applyRatio(c.ratio, !c.swapped); }}>⇄</button>
+      <Num label="H:" value={Math.round(b.height)} min={1} max={30000} suffix="px" onChange={setH} />
+      <Num label="Angle:" value={Math.round(b.angle * 10) / 10} min={-180} max={180} step={0.1} suffix="°" onChange={(v) => c.update({ ...b, angle: v })} />
+      <div className="vsep" />
+      <button className={`btn${c.straighten ? ' primary' : ''}`} onClick={() => c.set({ straighten: !c.straighten })} data-testid="crop-straighten"
+        title="Draw a line along something that should be level (a horizon, a table edge); the image turns so it is">Straighten</button>
+      <button className="btn" onClick={() => c.cancel()} title="Back to the whole canvas (Esc)">Reset</button>
+      <span className="muted">{c.straighten ? 'Draw a line along the horizon or an edge' : s.fresh ? 'Drag a box · handles resize · then Enter' : 'Drag inside: move · outside: rotate · Shift-drag outside: new box · Enter / double-click: crop'}</span>
+      <div style={{ marginLeft: 'auto' }} />
+      <button className="icon-btn" onClick={() => c.cancel()} title="Cancel crop (Esc)" data-testid="crop-cancel"><X size={16} /></button>
+      <button className="icon-btn" onClick={() => c.commit()} disabled={s.fresh} title="Crop (Enter)" data-testid="crop-commit"><Check size={16} /></button>
+    </>
+  );
+}
+
+const NO_POINTS: { x: number; y: number }[] = [];
+
+/** Color Sampler: sample size (shared with the Eyedropper) and Clear All. */
+function SamplerOptions() {
+  const s = useTools();
+  const docId = useDocuments((d) => d.activeId);
+  const list = useSamplers((x) => (docId ? x.byDoc[docId] ?? NO_POINTS : NO_POINTS));
+  return (
+    <>
+      <label><span>Sample Size:</span>
+        <select value={s.eyedropperSample} onChange={(e) => s.set({ eyedropperSample: e.target.value as typeof s.eyedropperSample })}>
+          <option value="point">Point Sample</option><option value="3x3">3 by 3 Average</option><option value="5x5">5 by 5 Average</option>
+        </select>
+      </label>
+      <button className="btn" disabled={!list.length} onClick={() => docId && useSamplers.getState().clear(docId)} data-testid="sampler-clear">Clear All</button>
+      <span className="muted">{list.length} of {MAX_SAMPLERS} · click to add · drag to move · Alt-click to remove · readouts in the Info panel</span>
+    </>
+  );
+}
+
+/** Ruler: live readouts, Straighten Layer and Clear. */
+function RulerOptions() {
+  const docId = useDocuments((d) => d.activeId);
+  const l = useRuler((x) => (docId ? x.byDoc[docId] ?? null : null));
+  const m = l ? measureLine(l) : null;
+  const f = (v: number) => (Math.round(v * 10) / 10).toString();
+  const straighten = () => {
+    const doc = docId ? getDocument(docId) : undefined;
+    if (!doc || !l) return;
+    const angle = straightenAngle(l);
+    if (Math.abs(angle) < 0.01) { useInfo.getState().set({ message: 'The line is already level.' }); return; }
+    try {
+      imageOps.cropBox(doc, imageOps.straightenBox(doc.width, doc.height, angle), bgColor(), 'Straighten');
+      useRuler.getState().set(doc.id, null);
+      useInfo.getState().set({ message: `Straightened by ${f(angle)}° and cropped to ${doc.width} × ${doc.height} px` });
+    } catch (e) { useInfo.getState().set({ message: (e as Error).message }); }
+  };
+  return (
+    <>
+      <span data-testid="ruler-readout">X: {l ? f(l.a.x) : '—'}  Y: {l ? f(l.a.y) : '—'}  W: {m ? f(m.w) : '—'}  H: {m ? f(-m.h) : '—'}  A: {m ? f(m.angle) + '°' : '—'}  L1: {m ? f(m.length) : '—'} px</span>
+      <div className="vsep" />
+      <button className="btn" disabled={!l} onClick={straighten} title="Turn the image so the ruler line is level (or upright), then crop off the empty corners" data-testid="ruler-straighten">Straighten Layer</button>
+      <button className="btn" disabled={!l} onClick={() => docId && useRuler.getState().set(docId, null)}>Clear</button>
+      <span className="muted">Drag to measure · Shift: 45° · drag an end to adjust</span>
     </>
   );
 }
@@ -66,6 +157,13 @@ function ViewButtons() {
   );
 }
 
+/** On narrow screens the bar scrolls sideways; let the ordinary mouse wheel do that (not while over a number field). */
+function wheelScroll(e: React.WheelEvent<HTMLDivElement>) {
+  const el = e.currentTarget;
+  if (el.scrollWidth <= el.clientWidth || (e.target as HTMLElement).tagName === 'INPUT') return;
+  el.scrollLeft += Math.abs(e.deltaY) > Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
+}
+
 function Pending({ phase }: { phase: number }) {
   return <span className="pending-note" title="Options are stored now and used once the tool engine lands">Tool engine arrives in Phase {phase} — options are saved</span>;
 }
@@ -84,7 +182,7 @@ export function OptionsBar() {
 
   if (xfState) {
     return (
-      <div className="optionsbar" data-testid="options-bar">
+      <div className="optionsbar" data-testid="options-bar" onWheel={wheelScroll}>
         <div className="tool-badge"><ToolIcon name="move" /> Free Transform</div>
         <TransformOptions t={xfState} />
       </div>
@@ -123,6 +221,12 @@ export function OptionsBar() {
         <span className="muted">Shift-drag snaps to 15°</span>
       </>
     );
+  } else if (tool.id === 'crop') {
+    body = <CropOptions />;
+  } else if (tool.id === 'color-sampler') {
+    body = <SamplerOptions />;
+  } else if (tool.id === 'ruler') {
+    body = <RulerOptions />;
   } else if (tool.id === 'eyedropper') {
     body = (
       <>
@@ -162,7 +266,11 @@ export function OptionsBar() {
         </>)}
         {g === 'marquee'
           ? <span className="muted">Shift: add / square · Alt: subtract / from centre · drag inside to move the outline</span>
-          : <Pending phase={tool.phase} />}
+          : tool.id === 'lasso'
+            ? <span className="muted">Drag around the area; release to close · Shift: add · Alt: subtract</span>
+            : tool.id === 'lasso-poly'
+              ? <span className="muted">Click corners · click the first corner, double-click or Enter to close · Shift: 45° · Backspace: undo corner · Esc: cancel</span>
+              : <Pending phase={tool.phase} />}
       </>
     );
   } else if (['brush', 'eraser', 'stamp', 'history-brush', 'healing', 'focus', 'toning'].includes(g)) {
@@ -260,7 +368,7 @@ export function OptionsBar() {
   }
 
   return (
-    <div className="optionsbar" data-testid="options-bar">
+    <div className="optionsbar" data-testid="options-bar" onWheel={wheelScroll}>
       <div className="tool-badge"><ToolIcon name={tool.icon} /> {tool.name.replace(/ Tool$/, '')}</div>
       {body}
     </div>
