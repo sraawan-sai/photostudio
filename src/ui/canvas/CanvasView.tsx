@@ -140,6 +140,19 @@ function unionBounds(list: (Rect | null)[]): Rect | null {
   return r;
 }
 
+/** Every shown layer with pixels at a point, top first (the Move tool's right-click list). */
+function layersAt(doc: PSDocument, x: number, y: number): Layer[] {
+  const xi = Math.floor(x), yi = Math.floor(y), out: Layer[] = [];
+  for (let i = doc.layers.length - 1; i >= 0; i--) {
+    const l = doc.layers[i]!;
+    if (!doc.isLayerShown(l) || l.opacity <= 0) continue;
+    const lx = xi - l.x, ly = yi - l.y;
+    if (lx < 0 || ly < 0 || lx >= l.width || ly >= l.height) continue;
+    if (l.pixels[(ly * l.width + lx) * 4 + 3]! > 0) out.push(l);
+  }
+  return out;
+}
+
 function layerAt(doc: PSDocument, x: number, y: number): Layer | null {
   const xi = Math.floor(x), yi = Math.floor(y);
   for (let i = doc.layers.length - 1; i >= 0; i--) {
@@ -164,6 +177,15 @@ export function CanvasView({ doc, vp }: { doc: PSDocument; vp: Viewport }) {
   const [tempTool, setTempTool] = useState<ToolId | null>(null);
   /** cursor over the Free Transform box (handle direction, move, rotate) */
   const [xfCursor, setXfCursor] = useState<string | null>(null);
+  /** Move tool right-click: the layers under the pointer, to pick one */
+  const [layerMenu, setLayerMenu] = useState<{ x: number; y: number; layers: { id: string; name: string; group: string | null }[] } | null>(null);
+  useEffect(() => {
+    if (!layerMenu) return;
+    const close = (e: Event) => { if (!(e.target instanceof Element && e.target.closest('[data-testid=layer-pick-menu]'))) setLayerMenu(null); };
+    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); setLayerMenu(null); } };
+    window.addEventListener('pointerdown', close, true); window.addEventListener('keydown', esc, true);
+    return () => { window.removeEventListener('pointerdown', close, true); window.removeEventListener('keydown', esc, true); };
+  }, [layerMenu]);
   const xfSession = useTransform((s) => (s.session?.docId === doc.id ? s.session : null));
   /** selected pixels being moved (drawn in place of the layer while dragging) */
   const floatRef = useRef<{ layerId: string; base: CanvasImageSource; baseX: number; baseY: number; piece: CanvasImageSource; x: number; y: number } | null>(null);
@@ -1230,7 +1252,14 @@ export function CanvasView({ doc, vp }: { doc: PSDocument; vp: Viewport }) {
         onPointerUp={onPointerUp}
         onPointerCancel={onPointerUp}
         onPointerLeave={() => { updateInfo(null); hoverRef.current = null; drawCursor(); }}
-        onContextMenu={(e) => e.preventDefault()}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          if (tool !== 'move') return;
+          const p = vp.screenToDoc(local(e));
+          const hits = layersAt(doc, p.x, p.y);
+          if (!hits.length) { useInfo.getState().set({ message: 'No layer has pixels here.' }); return; }
+          setLayerMenu({ x: e.clientX, y: e.clientY, layers: hits.map((l) => ({ id: l.id, name: l.name, group: doc.groupChain(l.groupId)[0]?.name ?? null })) });
+        }}
         onDoubleClick={() => {
           if (polyRef.current) closePoly();
           else if (tool === 'crop' && cropSession && !cropSession.fresh) useCrop.getState().commit(); // double-click applies, as in Photoshop
@@ -1240,6 +1269,18 @@ export function CanvasView({ doc, vp }: { doc: PSDocument; vp: Viewport }) {
         <canvas ref={canvasRef} />
         <canvas ref={cursorRef} style={{ position: 'absolute', left: 0, top: 0, pointerEvents: 'none' }} />
       </div>
+      {layerMenu && (
+        <div className="flyout" style={{ left: layerMenu.x, top: layerMenu.y, minWidth: 200, maxWidth: 360 }} data-testid="layer-pick-menu" role="menu">
+          <div className="fitem" style={{ color: 'var(--fg-dim)', pointerEvents: 'none' }}>Select the layer:</div>
+          {layerMenu.layers.map((l) => (
+            <div key={l.id} className="fitem" role="menuitem" data-layer-pick={l.name} style={{ fontWeight: l.id === doc.activeLayerId ? 600 : undefined }}
+              onClick={() => { docCommands.setActiveLayer(doc, l.id); useInfo.getState().set({ message: `Selected layer "${l.name}"`}); setLayerMenu(null); }}>
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{l.name}</span>
+              {l.group && <span className="k">{l.group}</span>}
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

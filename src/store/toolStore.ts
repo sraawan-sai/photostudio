@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { getTool, toolsInGroup, toolsForKey, type ToolId, type RGB } from '@engine/index';
+import { load, save } from './persist';
 
 export interface BrushOptions { size: number; hardness: number; opacity: number; flow: number; smoothing: number; mode: string; presetId: string }
 export interface TypeOptions {
@@ -60,7 +61,8 @@ export const useTools = create<ToolState>((set, get) => ({
   fillOpts: { contiguous: true, antiAlias: true, allLayers: false, opacity: 100 },
   gradientOpts: { type: 'linear', reverse: false },
   cloneOpts: { aligned: true, allLayers: false },
-  moveAutoSelect: false,
+  // on by default: clicking a picture with the Move tool picks its layer (Ctrl-click does the opposite)
+  moveAutoSelect: load<{ on: boolean }>('moveAutoSelect', { on: true }).on,
   setTool(id) {
     const def = getTool(id);
     set((s) => ({ active: id, groupSelection: { ...s.groupSelection, [def.group]: id } }));
@@ -87,5 +89,5 @@ export const useTools = create<ToolState>((set, get) => ({
   swapColors: () => set((s) => ({ foreground: s.background, background: s.foreground })),
   resetColors: () => set({ foreground: { r: 0, g: 0, b: 0 }, background: { r: 255, g: 255, b: 255 } }),
   patch: (k, v) => set((s) => ({ [k]: { ...(s[k] as object), ...v } }) as Partial<ToolState>),
-  set: (v) => set(v),
+  set: (v) => { if (v.moveAutoSelect !== undefined) save('moveAutoSelect', { on: v.moveAutoSelect }); set(v); },
 }));

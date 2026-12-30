@@ -233,7 +233,11 @@ describe('pixel edits under a selection', () => {
     expect(ops.layerVia(d, false, WHITE)).toBeNull();
     expect(d.layers).toHaveLength(3);
     expect(d.layers[2]!.name).toBe('Layer 2');
+    // the selection goes away so the Move tool then moves whole layers (Reselect brings it back)
+    expect(d.selection).toBeNull();
+    expect(d.lastSelection!.bounds).toMatchObject({ width: 2, height: 2 });
     d.history.undo();
+    expect(d.selection!.bounds).toMatchObject({ width: 2, height: 2 });
     d.activeLayerId = l.id;
     expect(ops.layerVia(d, true, WHITE)).toBeNull();
     expect(at(l, 0, 0)[3]).toBe(0);

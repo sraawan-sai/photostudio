@@ -48,6 +48,11 @@
 - Delete (the bin), Duplicate (Ctrl+J) and Merge (Ctrl+E merges the selected layers into the bottom one) work on the whole selection or the picked group. Merge Visible and Flatten include groups' visibility and opacity. Layer › Arrange keeps layers inside their own group.
 - **PSD.** Groups (with nesting, opacity, visibility, lock and open/closed) and links are saved to PSD and read back from PSD files.
 - Tests: `src/engine/document/layerGroups.test.ts`, `src/engine/psd/psdImport.test.ts`, `tests/e2e/layers-multi.spec.ts`.
+## Move tool picks layers
+- **Auto-Select Layer** is on by default (remembered): clicking a picture with the Move tool selects its layer; Ctrl-click does the opposite for one click.
+- **Right-click** with the Move tool lists every layer with pixels under the pointer (top first) to pick one.
+- **Layer via Copy / Cut** (Ctrl+J / Shift+Ctrl+J) drops the selection as in Photoshop, so the Move tool then moves whole layers; Undo or Select › Reselect brings it back.
+
 ## Saving and file formats (Phase 9, first slice)
 - **File › Save (Ctrl+S) / Save As (Ctrl+Shift+S)** write a PhotoStudio document (`.pss`; `.pstudio` files from 0.7.0 still open; `src/engine/file/pstudio.ts`). **Save As lets you pick the type**: PhotoStudio (.pss, keeps everything), Photoshop (.psd, keeps layers and groups), or a flattened copy as PNG, JPEG, WebP, TIFF, BMP, GIF, PDF or SVG (the open document keeps its layers and stays unsaved). Ctrl+S saves back to the .pss or .psd the document came from; a PSD that needed changes when it was opened asks where to save instead of overwriting the original. It keeps everything exactly: every layer's pixels (including parts pushed past the canvas), name, visibility, lock, opacity and blend mode, groups, links, guides, the selection, the resolution and the active layer. Pixels are deflate-compressed (a blank A4 at 300 ppi is under 200 KB). Ctrl+S on a document opened from or saved to a `.pstudio` file writes straight back to it; otherwise it asks where.
 - The format is versioned: an 8-byte signature, a format number, a "lowest reader" number, a JSON contents list and compressed chunks. Newer PhotoStudio versions can add fields that older ones skip; a file that needs a newer reader is refused with "Update PhotoStudio to open it". Damaged files are refused with a reason, never half-opened.

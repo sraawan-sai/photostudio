@@ -635,13 +635,18 @@ export function layerVia(doc: PSDocument, cut: boolean, background: RGBA): strin
   if (cut && l.locked && !isBackground(doc, l)) return `"${l.name}" is locked.`;
   const p = copyPixels(doc, l);
   if (!p) return 'The selected area is empty.';
-  if (cut) {
-    docChange(doc, 'Layer via Cut', () => {
-      clearInPlace(doc, l, background);
-      const layer: Layer = { id: uid('layer'), kind: 'raster', name: nextLayerName(doc), visible: true, locked: false, opacity: 1, blendMode: 'normal', ...p, revision: nextRevision() };
-      doc.layers.splice(doc.layers.indexOf(l) + 1, 0, layer);
-      doc.activeLayerId = layer.id;
-    });  } else addPixelsLayer(doc, nextLayerName(doc), p, 'Layer via Copy');
+  // As in Photoshop the selection goes away (Select › Reselect brings it back), so the Move tool
+  // then moves and auto-selects whole layers instead of the selected pixels.
+  const name = nextLayerName(doc);
+  if (doc.selection) doc.lastSelection = doc.selection;
+  docChange(doc, cut ? 'Layer via Cut' : 'Layer via Copy', () => {
+    if (cut) clearInPlace(doc, l, background);
+    const layer: Layer = { id: uid('layer'), kind: 'raster', name, visible: true, locked: false, opacity: 1, blendMode: 'normal', ...p, revision: nextRevision() };
+    doc.layers.splice(doc.layers.indexOf(l) + 1, 0, layer);
+    doc.activeLayerId = layer.id;
+    if (l.groupId) layer.groupId = l.groupId;
+    doc.selection = null;
+  });
   return null;
 }
 
