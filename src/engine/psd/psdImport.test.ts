@@ -49,7 +49,7 @@ describe('PSD import', () => {
     expect(doc!.width).toBe(W);
     expect(doc!.resolution).toBe(300);
     expect(doc!.layers.map((l) => l.name)).toEqual(['Background', 'Top']);
-    expect(doc!.layers[0]!.locked).toBe(true);
+    expect(doc!.layers[0]!.locked).toBe(false); // the Background opens editable
     expect(doc!.layers[1]!.opacity).toBeCloseTo(0.4, 2);
     expect(doc!.layers[1]!.visible).toBe(false);
     expect(Array.from(doc!.layers[1]!.pixels)).toEqual(Array.from(top.pixels));
@@ -57,6 +57,28 @@ describe('PSD import', () => {
     expect(doc!.activeLayerId).toBe(doc!.layers[1]!.id);
     expect(doc!.dirty).toBe(false);
     expect(doc!.history.canUndo).toBeFalsy();
+  });
+
+  it('the Background is never written with Lock All, so it stays editable in Photoshop', async () => {
+    const { readPsd } = await import('ag-psd');
+    const src = new PSDocument({ name: 'a', width: W, height: H, resolution: 300, colorMode: 'RGB', bitDepth: 8, background: 'white' });
+    const pic = src.createRasterLayer('Picture');
+    pic.locked = true; // a layer the user locked keeps its full lock
+    src.layers.push(pic);
+    const psd = readPsd(exportPsdBytes(src), { skipCompositeImageData: true, skipLayerImageData: true, skipThumbnail: true });
+    expect(psd.children![0]!.protected).toEqual({ transparency: true, composite: false, position: true });
+    expect(psd.children![1]!.protected?.all).toBe(true);
+    const { doc } = importPsd(exportPsdBytes(src), 'a.psd');
+    expect(doc!.layers.map((l) => l.locked)).toEqual([false, true]);
+  });
+
+  it('opens files saved by 0.7.0 and older (Background with Lock All) with the Background unlocked', () => {
+    const bytes = psdBytes([
+      { name: 'Background', imageData: solid(W, H, 255, 255, 255), top: 0, left: 0, right: W, bottom: H, protected: { all: true } },
+      { name: 'Ad', imageData: solid(W, H, 1, 2, 3), top: 0, left: 0, right: W, bottom: H },
+    ]);
+    const { doc } = importPsd(bytes, 'old.psd');
+    expect(doc!.layers.map((l) => [l.name, l.locked])).toEqual([['Background', false], ['Ad', false]]);
   });
 
   it('keeps layer bounds, including content past the canvas edge', () => {
@@ -160,5 +182,17 @@ describe('PSD import', () => {
     const { doc, issues } = importPsd(new Uint8Array([1, 2, 3, 4]), 'junk.psd');
     expect(doc).toBeNull();
     expect(issues[0]!.level).toBe('error');
+  });
+});
+
+describe('A4 print layout PSD', () => {
+  it('the Paper layer is not Lock All and every picture is editable', async () => {
+    const { readPsd } = await import('ag-psd');
+    const src = new PSDocument({ name: 'a4', width: W, height: H, resolution: 300, colorMode: 'RGB', bitDepth: 8, background: 'white' });
+    src.layers[0]!.name = 'Paper';
+    src.layers.push(src.createRasterLayer('Image 1'));
+    const psd = readPsd(exportPsdBytes(src), { skipCompositeImageData: true, skipLayerImageData: true, skipThumbnail: true });
+    expect(psd.children!.map((c) => !!c.protected?.all)).toEqual([false, false]);
+    expect(importPsd(exportPsdBytes(src), 'a4.psd').doc!.layers.map((l) => l.locked)).toEqual([false, false]);
   });
 });

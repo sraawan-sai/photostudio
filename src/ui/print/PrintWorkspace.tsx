@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   AlignStartVertical, AlignCenterVertical, AlignEndVertical, AlignStartHorizontal, AlignCenterHorizontal, AlignEndHorizontal,
-  Crosshair, ArrowLeftRight, FileDown, ImageDown, Layers, Printer, Maximize, ZoomIn, ZoomOut, ArrowLeft, Ruler as RulerIcon, Link2, Unlink2,
+  Crosshair, ArrowLeftRight, FileDown, Save, ImageDown, Layers, Printer, Maximize, ZoomIn, ZoomOut, ArrowLeft, Ruler as RulerIcon, Link2, Unlink2,
 } from 'lucide-react';
 import {
   frameRects, framePxBoxes, imageRectInFrame, visibleRect, effectivePpi, pageSizeMm, pageSizePx, validateLayout, fmtMm, PAPER_SIZES,
@@ -14,6 +14,7 @@ import { PageView, loadFilesIntoFrames, type PageViewHandle } from './PageView';
 import { PrintPreview } from './PrintPreview';
 import { exportPdfBytes, exportPngBytes, exportPrintPsdBytes } from '../../app/printRender';
 import { saveBytes } from '../../app/platform';
+import { saveLayoutAs } from '../../app/session';
 
 const MM = ({ value, onCommit, testId, min = 0, max = 2000, disabled, title }: { value: number; onCommit(v: number): void; testId?: string; min?: number; max?: number; disabled?: boolean; title?: string }) => {
   const [draft, setDraft] = useState<string | null>(null);
@@ -82,9 +83,10 @@ export function PrintBar({ view }: { view: React.RefObject<PageViewHandle> }) {
       <button className="btn" onClick={() => view.current?.fit()}><Maximize size={12} style={{ verticalAlign: -2 }} /> Fit Page</button>
       <button className="btn" onClick={() => view.current?.actualSize()} title="100% = 96 CSS px per inch">Actual Size</button>
       <div className="vsep" />
+      <button className="btn" onClick={() => void saveLayoutAs()} data-testid="save-layout" title="Keep this layout with its pictures so you can open it again (File › Open) and change it"><Save size={12} style={{ verticalAlign: -2 }} /> Save Layout</button>
       <button className="btn" onClick={() => usePrint.getState().setPreview(true)} data-testid="print-preview-btn"><Printer size={12} style={{ verticalAlign: -2 }} /> Print Preview</button>
       <button className="btn primary" onClick={() => doExport('pdf', l.dpi)} data-testid="export-pdf"><FileDown size={12} style={{ verticalAlign: -2 }} /> Export PDF ({l.dpi} DPI)</button>
-      <button className="btn" onClick={() => doExport('psd', l.dpi)} data-testid="export-psd" title="Layered PSD: Paper + one layer per image, with guides"><Layers size={12} style={{ verticalAlign: -2 }} /> Export PSD</button>
+      <button className="btn" onClick={() => doExport('psd', l.dpi)} data-testid="export-psd" title="Layered PSD to send or open in Photoshop: Paper + one layer per image, with guides. To change the layout later, use Save Layout."><Layers size={12} style={{ verticalAlign: -2 }} /> Export PSD</button>
       <button className="btn" onClick={() => doExport('png', dpi)} data-testid="export-png"><ImageDown size={12} style={{ verticalAlign: -2 }} /> Export PNG</button>
       <select value={dpi} onChange={(e) => { exportDpi = Number(e.target.value); setDpi(exportDpi); }} title="PNG resolution" data-testid="png-dpi">
         {[150, 300, 600].map((d) => <option key={d} value={d}>{d} DPI ({pageSizePx(l, d).w}×{pageSizePx(l, d).h})</option>)}

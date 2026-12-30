@@ -206,3 +206,20 @@ describe('format detection', () => {
     expect(fmt.isTIFF(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10]))).toBe(false);
   });
 });
+
+describe('print layout files', () => {
+  it('round-trip the layout and the original picture bytes; documents are told apart', async () => {
+    const { writeLayoutFile, readLayoutFile, pstudioKind } = await import('./layoutFile');
+    const { createA4Layout } = await import('../print/layout');
+    const l = createA4Layout();
+    l.frames[0] = { ...l.frames[0]!, image: { imageId: 'a', name: 'jan.png', pxW: 2, pxH: 1 }, mode: 'fit', hAlign: 'left' };
+    const bytes = writeLayoutFile(l, [{ imageId: 'a', name: 'jan.png', type: 'image/png', data: new Uint8Array([9, 8, 7]) }, { imageId: 'unused', name: 'x', type: '', data: new Uint8Array(1000) }]);
+    expect(pstudioKind(bytes)).toBe('print-layout');
+    expect(pstudioKind(await writePstudio(doc(), { preview: false }))).toBe('document');
+    expect(bytes.length).toBeLessThan(2000); // the unused picture is not stored
+    const back = readLayoutFile(bytes);
+    expect(back.layout).toEqual(JSON.parse(JSON.stringify(l)));
+    expect(back.images).toEqual([{ imageId: 'a', name: 'jan.png', type: 'image/png', data: new Uint8Array([9, 8, 7]) }]);
+    expect((await readPstudio(bytes)).doc).toBeNull();
+  });
+});

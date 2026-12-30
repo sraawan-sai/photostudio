@@ -23,9 +23,9 @@ export function UpdateToast() {
       body = (
         <><RefreshCw size={16} /><div style={{ flex: 1 }}>
           <b>PhotoStudio {status.next} is ready</b>
-          <div className="muted small">Restart to finish updating. Otherwise it installs when you quit. Save your work first.</div>
+          <div className="muted small">Restart to finish updating: your open documents and print layout are kept and reopen after the update. Otherwise it installs when you quit.</div>
           <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
-            <button className="btn primary" onClick={installUpdate} data-testid="update-restart">Restart &amp; Update</button>
+            <button className="btn primary" onClick={() => void installUpdate()} data-testid="update-restart">Restart &amp; Update</button>
             <button className="btn" onClick={dismiss}>Later</button>
           </div>
         </div></>

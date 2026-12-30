@@ -1,5 +1,5 @@
 /**
- * File › Save / Save As (.pstudio), Export As (PNG, JPEG, WebP, BMP, TIFF, GIF, SVG, PDF, PSD)
+ * File › Save / Save As (.pss, .psd or a flattened copy), Export As (PNG, JPEG, WebP, BMP, TIFF, GIF, SVG, PDF, PSD)
  * and closing documents with unsaved changes (Phase 9).
  */
 import { imageOps, getDocument, type PSDocument } from '@engine/index';
@@ -22,27 +22,71 @@ const sizeText = (n: number) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB`
 let appVersion = '';
 void desktop?.appInfo().then((i) => { appVersion = i.version; }).catch(() => undefined);
 
+/** File types offered by Save As. The first two keep layers; the rest save one flattened copy. */
+export const SAVE_TYPES: { ext: string; name: string; layered: boolean }[] = [
+  { ext: 'pss', name: 'PhotoStudio Document (keeps everything)', layered: true },
+  { ext: 'psd', name: 'Photoshop Document (layers)', layered: true },
+  { ext: 'png', name: 'PNG Image (flattened copy)', layered: false },
+  { ext: 'jpg', name: 'JPEG Image (flattened copy)', layered: false },
+  { ext: 'webp', name: 'WebP Image (flattened copy)', layered: false },
+  { ext: 'tif', name: 'TIFF Image (flattened copy)', layered: false },
+  { ext: 'bmp', name: 'BMP Image (flattened copy)', layered: false },
+  { ext: 'gif', name: 'GIF Image (flattened copy)', layered: false },
+  { ext: 'pdf', name: 'PDF Document (flattened copy)', layered: false },
+  { ext: 'svg', name: 'SVG Image (flattened copy)', layered: false },
+];
+const EXT_ALIAS: Record<string, string> = { pstudio: 'pss', jpeg: 'jpg', tiff: 'tif' };
+const extOf = (p: string) => { const e = (/\.([^.\\/]+)$/.exec(p)?.[1] ?? '').toLowerCase(); return EXT_ALIAS[e] ?? e; };
+const isLayeredPath = (p: string | null): p is string => !!p && ['pss', 'psd'].includes(extOf(p));
+
+/** The document in a given file type (by extension). */
+async function bytesFor(doc: PSDocument, ext: string): Promise<Uint8Array> {
+  if (ext === 'pss') return writePstudio(doc, { app: appVersion ? `PhotoStudio ${appVersion}` : 'PhotoStudio' });
+  const format = (EXPORT_FORMATS.find((f) => f.id === ext)?.id ?? null) as ExportFormat | null;
+  if (!format) throw new Error(`PhotoStudio cannot save .${ext} files.`);
+  return encodeDocument(doc, { format, quality: 0.92, scale: 100, matte: { r: 255, g: 255, b: 255 } });
+}
+
 /**
- * File › Save (Ctrl+S): write back to the .pstudio file this document came from or was saved to;
- * otherwise ask where (Save As). Resolves to true once the document is saved.
+ * File › Save (Ctrl+S): write back to the .pss or .psd file this document came from or was saved
+ * to; otherwise (and for Save As) ask where and in which format. Resolves to true once written.
  */
 export async function saveDocument(doc: PSDocument | null | undefined = activeDocument(), forceAsk = false): Promise<boolean> {
   if (!doc) return false;
-  status(`Saving ${doc.name}…`);
+  let target: string | null = !forceAsk && desktop && isLayeredPath(doc.filePath) ? doc.filePath : null;
+  if (!target && desktop?.pickSavePath) {
+    // offer the document's own layered type first (a PSD stays a PSD), PhotoStudio otherwise
+    const first = isLayeredPath(doc.filePath) ? extOf(doc.filePath) : 'pss';
+    const types = [...SAVE_TYPES].sort((a, b) => (b.ext === first ? 1 : 0) - (a.ext === first ? 1 : 0));
+    target = await desktop.pickSavePath(`${baseName(doc.name)}.${first}`, types.map((t) => ({ name: t.name, extensions: t.ext === 'jpg' ? ['jpg', 'jpeg'] : t.ext === 'tif' ? ['tif', 'tiff'] : [t.ext] })));
+    if (!target) { status('Save cancelled.'); return false; }
+  }
+  const ext = target ? extOf(target) : 'pss';
+  status(`Saving ${target ? fileName(target) : doc.name}…`);
   let bytes: Uint8Array;
   try {
-    bytes = await writePstudio(doc, { app: appVersion ? `PhotoStudio ${appVersion}` : 'PhotoStudio' });
+    bytes = await bytesFor(doc, ext);
   } catch (e) {
     useDialogs.getState().showAlert('Could not save', (e as Error).message || String(e));
+    status('');
     return false;
   }
-  const existing = doc.filePath && /\.pstudio$/i.test(doc.filePath) ? doc.filePath : null;
   let saved: string | null = null;
-  if (existing && !forceAsk && desktop) {
-    try { if (await desktop.write(existing, bytes)) saved = existing; } catch { saved = null; }
+  if (target && desktop) {
+    try { if (await desktop.write(target, bytes)) saved = target; } catch (e) {
+      useDialogs.getState().showAlert('Could not save', `${fileName(target)}: ${(e as Error).message || String(e)}`);
+      return false;
+    }
+  } else {
+    // browser: download a PhotoStudio document
+    saved = await saveBytes(`${baseName(doc.name)}.pss`, bytes, 'application/x-photostudio');
   }
-  if (!saved) saved = await saveBytes(`${baseName(doc.name)}.pstudio`, bytes, 'application/x-photostudio');
   if (!saved) { status('Save cancelled.'); return false; }
+  if (!['pss', 'psd'].includes(ext)) {
+    // a flattened copy: the open document keeps its layers, its file and its unsaved state
+    status(`Saved a flattened copy as ${fileName(saved)} (${sizeText(bytes.length)}). To keep the layers, save as .pss or .psd.`);
+    return true;
+  }
   doc.filePath = desktop ? saved : null;
   doc.name = fileName(saved);
   doc.dirty = false;
@@ -51,7 +95,6 @@ export async function saveDocument(doc: PSDocument | null | undefined = activeDo
   status(`Saved ${doc.name} (${sizeText(bytes.length)}, ${doc.layers.length} layer${doc.layers.length === 1 ? '' : 's'})`);
   return true;
 }
-
 // ---------------------------------------------------------------------------------------------
 // Closing with unsaved changes
 

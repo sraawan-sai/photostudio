@@ -9,13 +9,13 @@ test.beforeEach(async ({ page }) => {
   await page.click('[data-preset="Full HD"]');
 });
 
-test('Save writes a .pstudio file that opens again with its layers', async ({ page }) => {
+test('Save writes a .pss file that opens again with its layers', async ({ page }) => {
   for (let i = 0; i < 2; i++) await page.getByTestId('new-layer').click();
   await page.locator('[data-layer="Layer 1"]').click();
   await page.locator('[data-layer="Layer 2"]').click({ modifiers: ['Shift'] });
   await page.keyboard.press('Control+g');
   const [download] = await Promise.all([page.waitForEvent('download'), page.keyboard.press('Control+s')]);
-  expect(download.suggestedFilename()).toMatch(/\.pstudio$/);
+  expect(download.suggestedFilename()).toMatch(/\.pss$/);
   const file = await download.path();
   await expect(page.getByTestId('statusbar')).toContainText('Saved');
   // open it again through the file input

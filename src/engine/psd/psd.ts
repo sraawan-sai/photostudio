@@ -41,11 +41,26 @@ export function psdExportIssues(doc: PSDocument): PsdIssue[] {
   return issues;
 }
 
+/** The bottom layer outside any group ("Background", or "Paper" in a print layout): Photoshop's Background. */
+export function isBackgroundLayer(doc: PSDocument, id: string): boolean {
+  const b = doc.layers[0];
+  return !!b && b.id === id && !b.groupId;
+}
+
 /** Build the ag-psd document. Layers are bottom → top in both models; groups become PSD groups. */
 export function buildPsd(doc: PSDocument): Psd {
   // linked layers share a link-group number in the file
   const linkNo = new Map<string, number>();
   for (const l of doc.layers) if (l.linkId && !linkNo.has(l.linkId)) linkNo.set(l.linkId, linkNo.size + 1);
+  /**
+   * PhotoStudio's locked "Background" is written the way Photoshop keeps its own Background:
+   * position and transparency locked, pixels still paintable. Writing Lock All instead made the
+   * whole picture uneditable in Photoshop (and in PhotoStudio when the file was opened again).
+   */
+  const lockOf = (l: { id: string; locked: boolean }): PsdLayer['protected'] | undefined =>
+    !l.locked ? undefined
+    : isBackgroundLayer(doc, l.id) ? { transparency: true, position: true }
+    : { transparency: true, composite: true, position: true, all: true };
   const toPsd = (nodes: LayerNode[]): PsdLayer[] => nodes.map((n): PsdLayer => {
     if (n.type === 'group') {
       const g = n.group;
@@ -62,7 +77,7 @@ export function buildPsd(doc: PSDocument): Psd {
       opacity: l.opacity,
       hidden: !l.visible,
       blendMode: BLEND[l.blendMode],
-      ...(l.locked ? { protected: { all: true } } : {}),
+      ...(l.locked ? { protected: lockOf(l) } : {}),
       ...(l.linkId ? { linkGroup: linkNo.get(l.linkId)!, linkGroupEnabled: true } : {}),
       imageData: { data: new Uint8ClampedArray(l.pixels), width: l.width, height: l.height },
     };

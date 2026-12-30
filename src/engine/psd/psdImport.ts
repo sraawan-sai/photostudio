@@ -114,6 +114,11 @@ export function importPsd(bytes: Uint8Array, name: string): PsdImportResult {
     warn('Blend modes were kept and will be saved back to PSD, but display as Normal until Phase 6.');
   }
 
+  // PhotoStudio 0.7.0 and older wrote the Background with Photoshop's Lock All, which left the
+  // picture uneditable. A Background is never fully locked in Photoshop, so open it unlocked.
+  const bottom = layers[0];
+  if (bottom && bottom.locked && !bottom.groupId) bottom.locked = false;
+
   doc.layers = layers;
   doc.groups = groups;
   doc.activeLayerId = layers[layers.length - 1]!.id;

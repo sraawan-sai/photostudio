@@ -4,7 +4,7 @@
  * Node directly: everything goes through the narrow, validated IPC surface below.
  */
 import { app, BrowserWindow, dialog, ipcMain, Menu, screen, shell } from 'electron';
-import { mkdir, readdir, readFile, stat, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { execFile } from 'node:child_process';
@@ -16,18 +16,18 @@ const DEV_URL = process.env.VITE_DEV_SERVER_URL;
 /** Paths the user picked through a native dialog. Only these may be read/written. */
 const grantedPaths = new Set<string>();
 
-const IMAGE_EXTENSIONS = ['pstudio', 'psd', 'png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'tif', 'tiff', 'avif', 'ico'];
+const IMAGE_EXTENSIONS = ['pss', 'pstudio', 'psd', 'png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'tif', 'tiff', 'avif', 'ico'];
 const IMAGE_FILTERS = [
   { name: 'All Supported', extensions: IMAGE_EXTENSIONS },
-  { name: 'PhotoStudio Document', extensions: ['pstudio'] },
+  { name: 'PhotoStudio Document', extensions: ['pss', 'pstudio'] },
   { name: 'Photoshop Document', extensions: ['psd'] },
-  { name: 'Images', extensions: IMAGE_EXTENSIONS.filter((e) => e !== 'pstudio' && e !== 'psd') },
+  { name: 'Images', extensions: IMAGE_EXTENSIONS.filter((e) => !['pss', 'pstudio', 'psd'].includes(e)) },
   { name: 'All Files', extensions: ['*'] },
 ];
 
 /** File types offered by the Save dialog, keyed by the extension of the suggested name. */
 const SAVE_TYPES: Record<string, string> = {
-  pstudio: 'PhotoStudio Document', psd: 'Photoshop Document', png: 'PNG Image', pdf: 'PDF Document', jpg: 'JPEG Image', jpeg: 'JPEG Image', webp: 'WebP Image',
+  pss: 'PhotoStudio Document', pstudio: 'PhotoStudio Document', psd: 'Photoshop Document', png: 'PNG Image', pdf: 'PDF Document', jpg: 'JPEG Image', jpeg: 'JPEG Image', webp: 'WebP Image',
   tif: 'TIFF Image', bmp: 'Bitmap Image', gif: 'GIF Image', svg: 'SVG Image',
 };
 
@@ -160,6 +160,63 @@ ipcMain.handle('fs:saveAs', async (e, suggestedName: unknown, data: unknown) => 
   const filePath = withExtension(res.filePath, ext);
   grantedPaths.add(filePath);
   await writeFile(filePath, data);
+  return filePath;
+});
+
+/**
+ * Work kept across restarts, in PhotoStudio's own app-data folder (never a path from the renderer):
+ * - recovery/: open documents saved just before "Restart & Update", reopened on the next start;
+ * - print-layout.pss: the A4 Print Layout with its pictures, kept up to date while working.
+ */
+const recoveryDir = () => path.join(app.getPath('userData'), 'recovery');
+const layoutFile = () => path.join(app.getPath('userData'), 'print-layout.pss');
+const isBytesList = (v: unknown): v is { name: string; data: Uint8Array }[] =>
+  Array.isArray(v) && v.every((f) => f && typeof f.name === 'string' && f.data instanceof Uint8Array);
+
+ipcMain.handle('session:save', async (_e, files: unknown) => {
+  if (!isBytesList(files)) throw new Error('Invalid arguments');
+  const dir = recoveryDir();
+  await rm(dir, { recursive: true, force: true });
+  await mkdir(dir, { recursive: true });
+  for (const f of files) await writeFile(path.join(dir, path.basename(f.name)), f.data);
+  return true;
+});
+ipcMain.handle('session:take', async () => {
+  const dir = recoveryDir();
+  const names = await readdir(dir).catch(() => [] as string[]);
+  const out: { name: string; data: Uint8Array }[] = [];
+  for (const n of names) out.push({ name: n, data: new Uint8Array(await readFile(path.join(dir, n))) });
+  await rm(dir, { recursive: true, force: true });
+  return out;
+});
+ipcMain.handle('session:saveLayout', async (_e, data: unknown) => {
+  if (!(data instanceof Uint8Array)) throw new Error('Invalid arguments');
+  if (!data.length) await rm(layoutFile(), { force: true });
+  else { const tmp = `${layoutFile()}.tmp`; await writeFile(tmp, data); await rename(tmp, layoutFile()); }
+  return true;
+});
+ipcMain.handle('session:loadLayout', async () => {
+  try { return new Uint8Array(await readFile(layoutFile())); } catch { return null; }
+});
+
+/**
+ * Save As with a choice of file types: shows the Save dialog with one filter per type and returns
+ * the chosen path (granted for fs:write), with the extension added when the user typed none.
+ */
+ipcMain.handle('fs:pickSavePath', async (e, suggestedName: unknown, types: unknown) => {
+  if (typeof suggestedName !== 'string' || !Array.isArray(types)
+    || !types.every((t) => t && typeof t.name === 'string' && Array.isArray(t.extensions) && t.extensions.every((x: unknown) => typeof x === 'string' && /^[a-z0-9]{1,8}$/i.test(x)))) {
+    throw new Error('Invalid arguments');
+  }
+  const filters = types as { name: string; extensions: string[] }[];
+  const win = BrowserWindow.fromWebContents(e.sender);
+  const res = await dialog.showSaveDialog(win!, { defaultPath: suggestedName, filters });
+  if (res.canceled || !res.filePath) return null;
+  const known = filters.flatMap((f) => f.extensions.map((x) => x.toLowerCase()));
+  const cur = path.extname(res.filePath).slice(1).toLowerCase();
+  const fallback = path.extname(suggestedName).slice(1).toLowerCase() || known[0] || '';
+  const filePath = known.includes(cur) ? res.filePath : withExtension(res.filePath, fallback);
+  grantedPaths.add(filePath);
   return filePath;
 });
 

@@ -42,7 +42,9 @@ describe('PSD export', () => {
   it('keeps every layer, in order, with name, opacity, blend mode and lock', () => {
     const layers = roundTrip(twoLayerDoc()).children!;
     expect(layers.map((l) => l.name)).toEqual(['Background', 'Top']);
-    expect(layers[0]!.protected?.all).toBe(true);
+    // the Background is locked the way Photoshop locks its own: position, not pixels
+    expect(layers[0]!.protected).toMatchObject({ position: true, transparency: true, composite: false });
+    expect(layers[0]!.protected?.all).toBeFalsy();
     expect(layers[1]!.blendMode).toBe('multiply');
     expect(layers[1]!.opacity).toBeCloseTo(0.5, 2);
   });

@@ -20,6 +20,8 @@ interface PrintState {
   preview: boolean;
   setMode(m: AppMode): void;
   patchLayout(p: Partial<PrintLayout>): void;
+  /** replace the whole layout as it is (opening a saved layout) */
+  setLayout(l: PrintLayout): void;
   select(i: number): void;
   setFrame(i: number, f: Frame): void;
   editFrame(i: number, fn: (f: Frame, rect: RectMm) => Frame): void;
@@ -68,6 +70,7 @@ export const usePrint = create<PrintState>((set, get) => {
       if (get().selected >= next.frames.length) set({ selected: 0 });
       commit(next);
     },
+    setLayout(l) { set({ selected: 0 }); commit(withFrameCount(l)); },
     select: (selected) => set({ selected }),
     setFrame: (i, f) => frameOp(i, () => f),
     editFrame: frameOp,

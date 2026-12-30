@@ -187,3 +187,27 @@ test('drag-and-drop images, swap, distribute 50/50 and print preview', async ({ 
   const nat = await page.getByTestId('preview-image').evaluate((img: HTMLImageElement) => [img.naturalWidth, img.naturalHeight]);
   expect(nat[1]! / nat[0]!).toBeCloseTo(297 / 210, 2);
 });
+
+test('Save Layout keeps the pictures and settings; File › Open brings the layout back to change it', async ({ page }) => {
+  await openPrint(page);
+  await loadBoth(page);
+  await page.getByTestId('select-frame-1').first().click();
+  const dl = page.waitForEvent('download');
+  await page.getByTestId('save-layout').click();
+  const file = await (await dl).path();
+  expect((await dl).suggestedFilename()).toMatch(/layout\.pss$/);
+  // start over: nothing on the page
+  await page.reload();
+  await page.locator('.menubar').waitFor();
+  await page.getByTestId('home-print').click();
+  await expect(page.locator('body')).not.toContainText('red-landscape.png');
+  const chooser = page.waitForEvent('filechooser');
+  await page.keyboard.press('Control+o');
+  await (await chooser).setFiles(file!);
+  await expect(page.getByTestId('print-status')).toContainText('2 pictures');
+  await page.getByTestId('select-frame-1').first().click();
+  await expect(page.getByTestId('image-props')).toContainText('blue-portrait.png');
+  // still a layout: the pictures can be swapped
+  await page.getByTestId('select-frame-0').first().click();
+  await expect(page.getByTestId('image-props')).toContainText('red-landscape.png');
+});

@@ -62,7 +62,7 @@ export function ExportAsDialog({ onClose }: { onClose: () => void }) {
       </div>
       <p className="muted small">{info.note}</p>
       {format !== 'psd' && <p className="muted small">Prints at {mm(doc.width)} × {mm(doc.height)} mm ({doc.resolution} ppi{scale !== 100 ? `, ${Math.round(doc.resolution * scale) / 100} ppi after resizing` : ''}).</p>}
-      <p className="muted small">To keep every layer for later editing, use File › Save (.pstudio).</p>
+      <p className="muted small">To keep every layer for later editing, use File › Save (.pss).</p>
     </Modal>
   );
 }
@@ -80,7 +80,7 @@ export function UnsavedDialog() {
         <button className="btn primary" autoFocus onClick={() => void answerUnsaved('save')} data-testid="unsaved-save">Save</button>
       </>}>
       <p style={{ margin: 0 }}>Save the changes to “{name}” before closing?</p>
-      <p className="muted small">Save keeps every layer in a PhotoStudio document (.pstudio). Don't Save loses the changes.</p>
+      <p className="muted small">Save keeps every layer in a PhotoStudio document (.pss). Don't Save loses the changes.</p>
     </Modal>
   );
 }

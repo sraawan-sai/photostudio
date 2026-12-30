@@ -17,6 +17,9 @@ const api = {
   },
   saveAs: (suggestedName: string, data: Uint8Array): Promise<string | null> =>
     ipcRenderer.invoke('fs:saveAs', suggestedName, data),
+  /** Save dialog with a list of file types; resolves to the chosen path (or null), which write() may then use. */
+  pickSavePath: (suggestedName: string, types: { name: string; extensions: string[] }[]): Promise<string | null> =>
+    ipcRenderer.invoke('fs:pickSavePath', suggestedName, types),
   write: (filePath: string, data: Uint8Array): Promise<boolean> => ipcRenderer.invoke('fs:write', filePath, data),
   /** Open a PDF in the system viewer for printing; resolves to '' or an error message. */
   openPdfForPrint: (name: string, data: Uint8Array): Promise<string> => ipcRenderer.invoke('print:openPdf', name, data),
@@ -24,6 +27,13 @@ const api = {
   listPrinters: (): Promise<{ name: string; displayName: string; isDefault: boolean; isVirtual: boolean }[]> => ipcRenderer.invoke('print:printers'),
   /** Print a PNG page straight to a printer at its exact size; resolves to '' or an error message. */
   printImage: (args: { png: Uint8Array; widthMm: number; heightMm: number; deviceName: string; copies: number }): Promise<string> => ipcRenderer.invoke('print:image', args),
+  /** Work kept across restarts (app-data folder chosen by the main process). */
+  session: {
+    save: (files: { name: string; data: Uint8Array }[]): Promise<boolean> => ipcRenderer.invoke('session:save', files),
+    take: (): Promise<{ name: string; data: Uint8Array }[]> => ipcRenderer.invoke('session:take'),
+    saveLayout: (data: Uint8Array): Promise<boolean> => ipcRenderer.invoke('session:saveLayout', data),
+    loadLayout: (): Promise<Uint8Array | null> => ipcRenderer.invoke('session:loadLayout'),
+  },
   appInfo: (): Promise<{ platform: string; version: string }> => ipcRenderer.invoke('app:info'),
   setTitle: (title: string): void => ipcRenderer.send('win:setTitle', title),
   updates: {

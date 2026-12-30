@@ -19,6 +19,8 @@ import { useTransform } from '../store/transformStore';
 import * as ed from './editCommands';
 import * as fc from './fileCommands';
 import { isPstudio, readPstudio } from '@engine/file/pstudio';
+import { pstudioKind } from '@engine/file/layoutFile';
+import { openLayoutFile, saveLayoutAs } from './session';
 import { isTIFF, decodeTIFF, readJpegDpi } from '@engine/file/formats';
 import { readPngDpi } from '@engine/print/png';
 
@@ -107,7 +109,9 @@ export async function openFiles(files: PickedFile[], asLayers = false): Promise<
 /** Open a PhotoStudio document (or, Place Embedded, add its flattened image as one layer). */
 async function openPstudio(f: PickedFile, asLayer: boolean): Promise<void> {
   status(`Reading ${f.name}…`);
-  const { doc, issues } = await readPstudio(new Uint8Array(await f.blob.arrayBuffer()), f.name);
+  const bytes = new Uint8Array(await f.blob.arrayBuffer());
+  if (pstudioKind(bytes) === 'print-layout') { await openLayoutFile(f.name, bytes); return; }
+  const { doc, issues } = await readPstudio(bytes, f.name);
   if (!doc) {
     useDialogs.getState().showAlert('Could not open document', `${f.name}:\n${issues.map((e) => e.message).join('\n')}`);
     status(`Could not open ${f.name}`);
@@ -133,7 +137,7 @@ async function openPstudio(f: PickedFile, asLayer: boolean): Promise<void> {
  * Open a PSD as a layered document, or (Place Embedded) add its flattened image
  * as one layer. Anything changed on the way in is shown to the user.
  */
-async function openPsd(f: { name: string; blob: Blob }, asLayer: boolean): Promise<void> {
+async function openPsd(f: PickedFile, asLayer: boolean): Promise<void> {
   status(`Reading ${f.name}…`);
   const { importPsd } = await import('@engine/psd/psdImport');
   const { doc, issues } = importPsd(new Uint8Array(await f.blob.arrayBuffer()), f.name);
@@ -149,10 +153,12 @@ async function openPsd(f: { name: string; blob: Blob }, asLayer: boolean): Promi
     status(`Placed ${f.name} as one layer (${doc.width}×${doc.height})`);
     return;
   }
+  const warnings = issues.filter((i) => i.level === 'warning');
+  // Ctrl+S saves back into this PSD, unless something in it had to be changed on the way in
+  doc.filePath = warnings.length ? null : f.path ?? null;
   useDocuments.getState().addExisting(doc);
   requestAnimationFrame(withVp((vp) => vp.fitOnScreen()));
   status(`Opened ${f.name} (${doc.width}×${doc.height}, ${doc.layers.length} layer${doc.layers.length === 1 ? '' : 's'})`);
-  const warnings = issues.filter((i) => i.level === 'warning');
   if (warnings.length) {
     useDialogs.getState().showAlert(
       `Opened ${f.name} with ${warnings.length} change${warnings.length === 1 ? '' : 's'}`,
@@ -214,8 +220,9 @@ export const COMMANDS: Command[] = [
   { id: 'file.place', label: 'Place Embedded…', menu: 'File', sep: true, needsDoc: true, run: () => openImages(true) },
   { id: 'file.close', label: 'Close', menu: 'File', key: 'Mod+W', sep: true, needsDoc: true, run: () => { const id = useDocuments.getState().activeId; if (id) fc.requestClose(id); } },
   { id: 'file.closeAll', label: 'Close All', menu: 'File', key: 'Mod+Alt+W', run: () => fc.requestCloseAll() },
-  { id: 'file.save', label: 'Save', menu: 'File', key: 'Mod+S', sep: true, needsDoc: true, run: async () => { await fc.saveDocument(); } },
+  { id: 'file.save', label: 'Save', menu: 'File', key: 'Mod+S', sep: true, enabled: () => !!activeDocument() || usePrint.getState().mode === 'print', run: async () => { if (usePrint.getState().mode === 'print') await saveLayoutAs(); else await fc.saveDocument(); } },
   { id: 'file.saveAs', label: 'Save As…', menu: 'File', key: 'Mod+Shift+S', needsDoc: true, run: async () => { await fc.saveDocument(activeDocument(), true); } },
+  { id: 'file.saveLayout', label: 'Save Print Layout…', menu: 'File', run: () => saveLayoutAs() },
   { id: 'file.exportPng', label: 'Quick Export as PNG', menu: 'File', submenu: 'Export', needsDoc: true, run: exportPNG },
   { id: 'file.exportPsd', label: 'Export as PSD (layered)…', menu: 'File', submenu: 'Export', needsDoc: true, run: exportPSD },
   { id: 'file.exportAs', label: 'Export As… (JPEG, WebP, TIFF, BMP, GIF, SVG, PDF)', menu: 'File', submenu: 'Export', key: 'Mod+Alt+Shift+W', needsDoc: true, run: dlg('export-as') },

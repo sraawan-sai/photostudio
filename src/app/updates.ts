@@ -1,7 +1,9 @@
-import { requestCloseAll, allowClose } from './fileCommands';
 /** Renderer side of the auto-updater: mirrors main-process status into a store. */
 import { create } from 'zustand';
 import { desktop } from './platform';
+import { allowClose } from './fileCommands';
+import { saveSessionForRestart } from './session';
+import { useDialogs } from '../store/dialogStore';
 import { APP_VERSION } from '../version';
 
 export type UpdateStatus =
@@ -35,7 +37,14 @@ export async function checkForUpdates(): Promise<void> {
   useUpdates.getState().set((await desktop.updates.check()) as UpdateStatus);
 }
 
-export function installUpdate(): void {
-  // unsaved work: ask about each document first, then restart into the update
-  requestCloseAll(() => { allowClose(); void desktop?.updates?.install(); });
+/** Keep all open work (documents and the print layout), restart into the update, and reopen it. */
+export async function installUpdate(): Promise<void> {
+  let kept = false;
+  try { kept = await saveSessionForRestart(); } catch (e) { kept = false; console.error(e); }
+  if (!kept) {
+    useDialogs.getState().showAlert('Update not started', 'Your open work could not be kept for the restart, so the update was not installed. Save your documents (Ctrl+S), then try Restart & Update again.');
+    return;
+  }
+  allowClose();
+  void desktop?.updates?.install();
 }
