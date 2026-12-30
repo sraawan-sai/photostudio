@@ -3,7 +3,7 @@
  * action recording. Commands whose engine has not landed yet stay visible but
  * disabled, labelled with the phase that delivers them.
  */
-import { docCommands, layerGroups, getViewport, TOOLS, PSDocument, type ToolId } from '@engine/index';
+import { docCommands, layerGroups, getViewport, getDocument, TOOLS, PSDocument, type ToolId } from '@engine/index';
 import { useDocuments, activeDocument } from '../store/documentStore';
 import { useView } from '../store/viewStore';
 import { useTools } from '../store/toolStore';
@@ -17,6 +17,10 @@ import { checkForUpdates } from './updates';
 import { createA4Layout } from '@engine/index';
 import { useTransform } from '../store/transformStore';
 import * as ed from './editCommands';
+import * as fc from './fileCommands';
+import { isPstudio, readPstudio } from '@engine/file/pstudio';
+import { isTIFF, decodeTIFF, readJpegDpi } from '@engine/file/formats';
+import { readPngDpi } from '@engine/print/png';
 
 export type MenuName = 'File' | 'Edit' | 'Image' | 'Layer' | 'Type' | 'Select' | 'Filter' | 'View' | 'Window' | 'Help' | 'Tools';
 
@@ -73,13 +77,17 @@ function freeTransform(): void {
 export async function openFiles(files: PickedFile[], asLayers = false): Promise<void> {
   for (const f of files) {
     if (await isPsd(f)) { await openPsd(f, asLayers); continue; }
+    const head = new Uint8Array(await f.blob.slice(0, 8).arrayBuffer());
+    if (isPstudio(head)) { await openPstudio(f, asLayers); continue; }
     try {
-      const img = await decodeImage(f.blob);
+      const bytes = new Uint8Array(await f.blob.arrayBuffer());
+      const img = isTIFF(head) ? await decodeTIFF(bytes) : await decodeImage(f.blob);
+      const dpi: number | null = ('dpi' in img ? (img.dpi as number | null) : null) ?? readPngDpi(bytes) ?? readJpegDpi(bytes);
       if (asLayers && activeDocument()) {
         docCommands.placeImagePixels(activeDocument()!, f.name.replace(/\.[^.]+$/, ''), img.data, img.width, img.height);
       } else {
         const doc = useDocuments.getState().createDocument({
-          name: f.name, width: img.width, height: img.height, resolution: 72, colorMode: 'RGB', bitDepth: 8, background: 'transparent',
+          name: f.name, width: img.width, height: img.height, resolution: dpi && dpi >= 1 && dpi <= 10000 ? dpi : 72, colorMode: 'RGB', bitDepth: 8, background: 'transparent',
         });
         const layer = doc.layers[0]!;
         layer.name = 'Background';
@@ -94,6 +102,31 @@ export async function openFiles(files: PickedFile[], asLayers = false): Promise<
       useDialogs.getState().showAlert('Could not open file', `${f.name}: ${(e as Error).message || 'unsupported or corrupt image'}`);
     }
   }
+}
+
+/** Open a PhotoStudio document (or, Place Embedded, add its flattened image as one layer). */
+async function openPstudio(f: PickedFile, asLayer: boolean): Promise<void> {
+  status(`Reading ${f.name}…`);
+  const { doc, issues } = await readPstudio(new Uint8Array(await f.blob.arrayBuffer()), f.name);
+  if (!doc) {
+    useDialogs.getState().showAlert('Could not open document', `${f.name}:\n${issues.map((e) => e.message).join('\n')}`);
+    status(`Could not open ${f.name}`);
+    return;
+  }
+  const target = activeDocument();
+  if (asLayer && target) {
+    docCommands.placeImagePixels(target, f.name.replace(/\.[^.]+$/, ''), doc.composite(), doc.width, doc.height);
+    status(`Placed ${f.name} as one layer (${doc.width}×${doc.height})`);
+    return;
+  }
+  // the same file already open: switch to it instead of opening a second copy
+  const open = f.path ? useDocuments.getState().docs.find((d) => getDocument(d.id)?.filePath === f.path) : undefined;
+  if (open) { useDocuments.getState().setActive(open.id); status(`${f.name} is already open.`); return; }
+  doc.filePath = f.path ?? null;
+  useDocuments.getState().addExisting(doc);
+  requestAnimationFrame(withVp((vp) => vp.fitOnScreen()));
+  status(`Opened ${f.name} (${doc.width}×${doc.height}, ${doc.layers.length} layer${doc.layers.length === 1 ? '' : 's'})`);
+  if (issues.length) useDialogs.getState().showAlert(`Opened ${f.name} with ${issues.length} change${issues.length === 1 ? '' : 's'}`, issues.map((w) => `• ${w.message}`).join('\n'));
 }
 
 /**
@@ -179,13 +212,13 @@ export const COMMANDS: Command[] = [
   { id: 'file.open', label: 'Open…', menu: 'File', key: 'Mod+O', run: () => openImages(false) },
   { id: 'file.newPrintLayout', label: 'New A4 Print Layout…', menu: 'File', key: 'Mod+Alt+P', run: () => { usePrint.getState().patchLayout({ ...createA4Layout(), count: usePrint.getState().layout.count, frames: usePrint.getState().layout.frames }); usePrint.getState().setMode('print'); } },
   { id: 'file.place', label: 'Place Embedded…', menu: 'File', sep: true, needsDoc: true, run: () => openImages(true) },
-  { id: 'file.close', label: 'Close', menu: 'File', key: 'Mod+W', sep: true, needsDoc: true, run: () => { const id = useDocuments.getState().activeId; if (id) useDocuments.getState().closeDocument(id); } },
-  { id: 'file.closeAll', label: 'Close All', menu: 'File', key: 'Mod+Alt+W', run: () => useDocuments.getState().docs.forEach((d) => useDocuments.getState().closeDocument(d.id)) },
-  { id: 'file.save', label: 'Save', menu: 'File', key: 'Mod+S', sep: true, phase: 9 },
-  { id: 'file.saveAs', label: 'Save As…', menu: 'File', key: 'Mod+Shift+S', phase: 9 },
+  { id: 'file.close', label: 'Close', menu: 'File', key: 'Mod+W', sep: true, needsDoc: true, run: () => { const id = useDocuments.getState().activeId; if (id) fc.requestClose(id); } },
+  { id: 'file.closeAll', label: 'Close All', menu: 'File', key: 'Mod+Alt+W', run: () => fc.requestCloseAll() },
+  { id: 'file.save', label: 'Save', menu: 'File', key: 'Mod+S', sep: true, needsDoc: true, run: async () => { await fc.saveDocument(); } },
+  { id: 'file.saveAs', label: 'Save As…', menu: 'File', key: 'Mod+Shift+S', needsDoc: true, run: async () => { await fc.saveDocument(activeDocument(), true); } },
   { id: 'file.exportPng', label: 'Quick Export as PNG', menu: 'File', submenu: 'Export', needsDoc: true, run: exportPNG },
   { id: 'file.exportPsd', label: 'Export as PSD (layered)…', menu: 'File', submenu: 'Export', needsDoc: true, run: exportPSD },
-  { id: 'file.exportAs', label: 'Export As…', menu: 'File', submenu: 'Export', key: 'Mod+Alt+Shift+W', phase: 9 },
+  { id: 'file.exportAs', label: 'Export As… (JPEG, WebP, TIFF, BMP, GIF, SVG, PDF)', menu: 'File', submenu: 'Export', key: 'Mod+Alt+Shift+W', needsDoc: true, run: dlg('export-as') },
   { id: 'file.automateBatch', label: 'Batch…', menu: 'File', submenu: 'Automate', phase: 13 },
   { id: 'file.printLayout', label: 'Print Layout Workspace', menu: 'File', sep: true, checked: () => usePrint.getState().mode === 'print', run: () => usePrint.getState().setMode(usePrint.getState().mode === 'print' ? 'edit' : 'print') },
   { id: 'file.print', label: 'Print Preview…', menu: 'File', key: 'Mod+P', run: () => {

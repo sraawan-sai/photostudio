@@ -26,18 +26,19 @@ declare global { interface Window { photostudio?: DesktopAPI } }
 export const desktop: DesktopAPI | undefined = typeof window !== 'undefined' ? window.photostudio : undefined;
 export const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 
-export type PickedFile = { name: string; blob: Blob };
+/** A file to open; path is set when it came from disk through the desktop shell. */
+export type PickedFile = { name: string; blob: Blob; path?: string };
 
 /** Files delivered by the desktop shell (dialog, double-click, Open with) as blobs. */
-export const toPicked = (files: { name: string; data: Uint8Array }[]): PickedFile[] =>
-  files.map((f) => ({ name: f.name, blob: new Blob([f.data as unknown as BlobPart]) }));
+export const toPicked = (files: { name: string; path?: string; data: Uint8Array }[]): PickedFile[] =>
+  files.map((f) => ({ name: f.name, blob: new Blob([f.data as unknown as BlobPart]), ...(f.path ? { path: f.path } : {}) }));
 
 export async function pickImageFiles(): Promise<PickedFile[]> {
   if (desktop) return toPicked(await desktop.openImages());
   return new Promise((resolve) => {
     const input = document.createElement('input');
     input.type = 'file';
-    input.accept = 'image/*,.psd';
+    input.accept = 'image/*,.psd,.pstudio,.tif,.tiff';
     input.multiple = true;
     input.onchange = () => resolve([...(input.files ?? [])].map((f) => ({ name: f.name, blob: f })));
     input.click();

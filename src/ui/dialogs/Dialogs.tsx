@@ -17,6 +17,7 @@ import { APP_VERSION } from '../../version';
 import { checkForUpdates } from '../../app/updates';
 import { ImageDialogs } from './ImageDialogs';
 import { DocPrintPreview } from '../print/PrintPreview';
+import { ExportAsDialog, UnsavedDialog } from './FileDialogs';
 
 export function Modal({ title, children, footer, width, onClose, testId }: { title: string; children: React.ReactNode; footer?: React.ReactNode; width?: number; onClose: () => void; testId?: string }) {
   useEffect(() => {
@@ -303,6 +304,8 @@ export function Dialogs() {
       {open === 'new-guide' && <NewGuideDialog onClose={close} />}
       <ImageDialogs open={open} onClose={close} />
       {open === 'doc-print' && activeDocument() && <DocPrintPreview doc={activeDocument()!} onClose={close} />}
+      {open === 'export-as' && activeDocument() && <ExportAsDialog onClose={close} />}
+      <UnsavedDialog />
       {alert && (
         <Modal title={alert.title} onClose={closeAlert} width={460} footer={<button className="btn primary" onClick={closeAlert}>OK</button>}>
           <p style={{ margin: 0, whiteSpace: 'pre-line', maxHeight: 320, overflowY: 'auto' }}>{alert.body}</p>

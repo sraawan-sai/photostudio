@@ -9,6 +9,7 @@ import { useDialogs } from '../../store/dialogStore';
 import { CanvasView } from './CanvasView';
 import { DOC_PRESETS } from '../presets';
 import { openImages } from '../../app/commands';
+import { requestClose } from '../../app/fileCommands';
 import { desktop } from '../../app/platform';
 
 function StatusBar({ docId }: { docId: string }) {
@@ -74,7 +75,7 @@ function Home() {
 }
 
 export function DocumentArea() {
-  const { docs, activeId, setActive, closeDocument } = useDocuments();
+  const { docs, activeId, setActive } = useDocuments();
   useView((s) => s.tick);
   useDocuments((s) => s.rev);
   const doc = getDocument(activeId);
@@ -93,9 +94,9 @@ export function DocumentArea() {
           {docs.map((d) => {
             const dv = getViewport(d.id);
             return (
-              <div key={d.id} className={`doctab${d.id === activeId ? ' on' : ''}`} onMouseDown={(e) => { if (e.button === 1) closeDocument(d.id); else setActive(d.id); }} role="tab" data-doc-tab={d.name}>
+              <div key={d.id} className={`doctab${d.id === activeId ? ' on' : ''}`} onMouseDown={(e) => { if (e.button === 1) requestClose(d.id); else setActive(d.id); }} role="tab" data-doc-tab={d.name}>
                 <span className="tname">{d.name}{d.dirty ? '*' : ''} @ {Math.round((dv?.zoom ?? 1) * 100)}% (RGB/8)</span>
-                <button className="icon-btn" title="Close" onMouseDown={(e) => e.stopPropagation()} onClick={() => closeDocument(d.id)}><X size={11} /></button>
+                <button className="icon-btn" title="Close" onMouseDown={(e) => e.stopPropagation()} onClick={() => requestClose(d.id)}><X size={11} /></button>
               </div>
             );
           })}

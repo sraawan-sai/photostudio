@@ -1,3 +1,4 @@
+import { requestCloseAll, allowClose } from './fileCommands';
 /** Renderer side of the auto-updater: mirrors main-process status into a store. */
 import { create } from 'zustand';
 import { desktop } from './platform';
@@ -35,5 +36,6 @@ export async function checkForUpdates(): Promise<void> {
 }
 
 export function installUpdate(): void {
-  void desktop?.updates?.install();
+  // unsaved work: ask about each document first, then restart into the update
+  requestCloseAll(() => { allowClose(); void desktop?.updates?.install(); });
 }

@@ -53,6 +53,12 @@
     },
     "fileAssociations": [
       {
+        "ext": "pstudio",
+        "name": "PhotoStudio Document",
+        "description": "PhotoStudio Document",
+        "role": "Editor"
+      },
+      {
         "ext": "psd",
         "name": "Photoshop Document",
         "description": "Photoshop Document",

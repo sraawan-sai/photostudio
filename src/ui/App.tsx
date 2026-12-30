@@ -12,6 +12,7 @@ import { PrintWorkspace } from './print/PrintWorkspace';
 import { UpdateToast } from './chrome/UpdateToast';
 import { initUpdates } from '../app/updates';
 import { openFiles } from '../app/commands';
+import { guardWindowClose } from '../app/fileCommands';
 import { desktop, toPicked } from '../app/platform';
 
 export function App() {
@@ -22,6 +23,7 @@ export function App() {
   useEffect(() => { document.documentElement.style.zoom = String(uiScale); }, [uiScale]);
   useEffect(() => installKeyboard(), []);
   useEffect(() => initUpdates(), []);
+  useEffect(() => guardWindowClose(), []);
   useEffect(() => {
     const over = (e: DragEvent) => { if (e.dataTransfer?.types.includes('Files')) e.preventDefault(); };
     // Files dropped anywhere in the editor open as documents. The print workspace

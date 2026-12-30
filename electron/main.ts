@@ -16,15 +16,19 @@ const DEV_URL = process.env.VITE_DEV_SERVER_URL;
 /** Paths the user picked through a native dialog. Only these may be read/written. */
 const grantedPaths = new Set<string>();
 
-const IMAGE_EXTENSIONS = ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'psd'];
+const IMAGE_EXTENSIONS = ['pstudio', 'psd', 'png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'tif', 'tiff', 'avif', 'ico'];
 const IMAGE_FILTERS = [
-  { name: 'Images', extensions: IMAGE_EXTENSIONS },
+  { name: 'All Supported', extensions: IMAGE_EXTENSIONS },
+  { name: 'PhotoStudio Document', extensions: ['pstudio'] },
+  { name: 'Photoshop Document', extensions: ['psd'] },
+  { name: 'Images', extensions: IMAGE_EXTENSIONS.filter((e) => e !== 'pstudio' && e !== 'psd') },
   { name: 'All Files', extensions: ['*'] },
 ];
 
 /** File types offered by the Save dialog, keyed by the extension of the suggested name. */
 const SAVE_TYPES: Record<string, string> = {
-  psd: 'Photoshop Document', png: 'PNG Image', pdf: 'PDF Document', jpg: 'JPEG Image', jpeg: 'JPEG Image', webp: 'WebP Image',
+  pstudio: 'PhotoStudio Document', psd: 'Photoshop Document', png: 'PNG Image', pdf: 'PDF Document', jpg: 'JPEG Image', jpeg: 'JPEG Image', webp: 'WebP Image',
+  tif: 'TIFF Image', bmp: 'Bitmap Image', gif: 'GIF Image', svg: 'SVG Image',
 };
 
 /** The path the user chose, with the expected extension added when they typed a name without one. */
